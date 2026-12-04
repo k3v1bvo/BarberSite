@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { formatCurrency, cn, toTitleCase } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
+import { evaluarReglaCita } from '@/lib/citas/politica-reservas'
 
 export interface CitaPaseDigital {
   id: string
@@ -18,6 +19,8 @@ export interface CitaPaseDigital {
   estado: string
   notas?: string | null
   anticipo_pagado?: number | null
+  anticipo_monto?: number | null
+  reprogramacion_estado?: string | null
   tipo_reserva?: string | null
   servicio_id?: string
   barbero_id?: string
@@ -118,7 +121,15 @@ export function ModalPaseDigitalCita({
     }
   }
 
-  const saldoPendiente = (cita.precio || 0) - (cita.anticipo_pagado || 0)
+  const anticipoEfectivo = Number(cita.anticipo_pagado ?? cita.anticipo_monto ?? 0)
+  const saldoPendiente = (cita.precio || 0) - anticipoEfectivo
+  const reglaCita = evaluarReglaCita({
+    precio: cita.precio,
+    anticipo_monto: anticipoEfectivo,
+    notas: cita.notas,
+    reprogramacion_estado: cita.reprogramacion_estado,
+    tipo_reserva: cita.tipo_reserva
+  })
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
@@ -218,15 +229,15 @@ export function ModalPaseDigitalCita({
               </div>
             </div>
 
-            {/* Instrucciones Claras de Atención (Sin QR inventado) */}
+            {/* Instrucciones Claras de Atención y Reglas */}
             <div className="py-4 bg-zinc-950/70 border border-zinc-800/80 rounded-2xl p-4 my-2">
-              <p className="text-xs font-black uppercase tracking-wider text-amber-400 mb-1 flex items-center gap-1.5">
-                <span>📍</span> Instrucciones de llegada:
+              <p className="text-xs font-black uppercase tracking-wider text-amber-400 mb-1.5 flex items-center gap-1.5">
+                <span>📍</span> Condiciones y llegada de tu reserva:
               </p>
-              <ul className="text-xs text-zinc-300 space-y-1 font-medium">
-                <li>• Preséntate <strong>5 minutos antes</strong> de tu hora en BarberSite.</li>
+              <ul className="text-xs text-zinc-300 space-y-1.5 font-medium">
+                <li>• <strong>Espera máxima:</strong> Tienes una tolerancia de <strong className="text-white">{reglaCita.toleranciaMinutos} minutos</strong> desde tu hora reservada.</li>
+                <li>• <strong>Reprogramación:</strong> {reglaCita.mensajeReprogramacion}</li>
                 <li>• Indica tu <strong>nombre y apellido</strong> al llegar en recepción o a tu barbero.</li>
-                <li>• No necesitas escanear nada: tu cita ya figura en la agenda de tu barbero.</li>
               </ul>
             </div>
 
@@ -234,9 +245,11 @@ export function ModalPaseDigitalCita({
             <div className="pt-3 border-t border-dashed border-zinc-700/80 flex items-center justify-between">
               <div>
                 <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block">Monto del Servicio</span>
-                {cita.anticipo_pagado !== undefined && cita.anticipo_pagado !== null && cita.anticipo_pagado > 0 ? (
+                {anticipoEfectivo > 0 ? (
                   <span className="text-[10px] text-emerald-400 font-bold block">
-                    Anticipo: {formatCurrency(cita.anticipo_pagado)} pagado (Saldo en caja: {formatCurrency(Math.max(0, saldoPendiente))})
+                    {saldoPendiente <= 0
+                      ? `Pago total ${formatCurrency(anticipoEfectivo)} abonado por QR`
+                      : `Anticipo: ${formatCurrency(anticipoEfectivo)} pagado (Saldo en caja: ${formatCurrency(Math.max(0, saldoPendiente))})`}
                   </span>
                 ) : (
                   <span className="text-[10px] text-zinc-400 font-medium block">
@@ -336,7 +349,7 @@ export function ModalPaseDigitalCita({
         <div className="p-4 bg-zinc-900/60 border-t border-white/5 flex items-center justify-between text-[11px] text-zinc-500 font-medium shrink-0">
           <div className="flex items-center gap-1.5">
             <MapPin size={13} className="text-amber-500" />
-            <span>BarberSite • Presentarse 5 min antes</span>
+            <span>BarberSite • Espera máx. {reglaCita.toleranciaMinutos} min</span>
           </div>
           <button
             onClick={() => window.print()}

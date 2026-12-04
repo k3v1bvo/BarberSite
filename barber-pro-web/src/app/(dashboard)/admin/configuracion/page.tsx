@@ -11,6 +11,7 @@ import { useRouter } from 'next/navigation'
 import { isValidImageUrl } from '@/lib/validators'
 import { ImageUpload } from '@/components/ui/ImageUpload'
 import { useBrand, defaultBrandConfig } from '@/components/providers/BrandProvider'
+import { DEFAULT_POLITICA_ANTICIPOS, normalizePoliticaAnticipos, type PoliticaAnticiposConfig } from '@/lib/citas/politica-reservas'
 
 const defaultAboutUs = {
   imagen_url: "https://images.unsplash.com/photo-1503951914875-452162b0f3f1?w=800",
@@ -31,15 +32,7 @@ const defaultHero = {
   subtitulo: "Donde la tradición barbera se encuentra con la innovación.\nExperimenta el arte del cuidado masculino en su máxima expresión."
 }
 
-export const defaultPoliticaAnticipos = {
-  activo: true,
-  porcentaje_anticipo: 50,
-  permitir_pago_total: true,
-  permitir_sin_adelanto: false,
-  tolerancia_minutos: 15,
-  excluir_martes_2x1: true,
-  mensaje_cliente: 'Para asegurar tu espacio y evitar inasistencias que perjudiquen el flujo de trabajo, se requiere un anticipo del 50% o pago total por QR.'
-}
+export const defaultPoliticaAnticipos: PoliticaAnticiposConfig = DEFAULT_POLITICA_ANTICIPOS
 
 export default function AdminConfiguracionPage() {
   const { brand, updateBrand } = useBrand()
@@ -135,7 +128,7 @@ export default function AdminConfiguracionPage() {
           }
           const polConfig = data.find(c => c.llave === 'politica_anticipos')
           if (polConfig && polConfig.valor) {
-            const mergedPol = { ...defaultPoliticaAnticipos, ...(polConfig.valor as any) }
+            const mergedPol = normalizePoliticaAnticipos(polConfig.valor)
             setPoliticaAnticipos(mergedPol)
             setInitialPoliticaAnticipos(mergedPol)
           }
@@ -326,20 +319,17 @@ export default function AdminConfiguracionPage() {
     e.preventDefault()
     setSaving(true)
     try {
-      const pct = Math.min(100, Math.max(1, Number(politicaAnticipos.porcentaje_anticipo) || 50))
-      const tol = Math.max(0, Number(politicaAnticipos.tolerancia_minutos) || 15)
-      const toSave = {
+      const toSave = normalizePoliticaAnticipos({
         ...politicaAnticipos,
-        porcentaje_anticipo: pct,
-        tolerancia_minutos: tol
-      }
+        tolerancia_minutos: politicaAnticipos.tolerancia_total_min
+      })
 
       const { error } = await supabase
         .from('configuraciones')
         .upsert({
           llave: 'politica_anticipos',
           valor: toSave,
-          descripcion: 'Política de anticipos obligatorios, porcentaje y tolerancia por cita'
+          descripcion: 'Política de anticipos obligatorios, porcentaje, tolerancia diferenciada y costo de reprogramación'
         }, { onConflict: 'llave' })
 
       if (error) throw error
@@ -878,8 +868,8 @@ export default function AdminConfiguracionPage() {
                   </p>
                   <p className="leading-relaxed">
                     {politicaAnticipos.activo
-                      ? `Los clientes que reserven fuera de promociones (como martes 2×1) deberán abonar el ${politicaAnticipos.porcentaje_anticipo}% de anticipo (o el 100%) por QR para confirmar su cita. Se les esperará máximo ${politicaAnticipos.tolerancia_minutos} minutos.`
-                      : 'Cualquier cliente puede reservar seleccionando "Pagar en Local (Bs 0 QR)" sin realizar ningún pago previo.'}
+                      ? `Los clientes que reserven por la web deben abonar el ${politicaAnticipos.porcentaje_anticipo}% (espera ${politicaAnticipos.tolerancia_adelanto_min} min · reprogramar Bs ${politicaAnticipos.costo_reprogramacion_bs}) o el 100% (espera ${politicaAnticipos.tolerancia_total_min} min · ${politicaAnticipos.reprogramacion_gratis_total ? '1ra reprogramación gratis, luego Bs ' + politicaAnticipos.costo_reprogramacion_bs : 'reprogramar Bs ' + politicaAnticipos.costo_reprogramacion_bs}).`
+                      : 'Política de anticipos desactivada.'}
                   </p>
                 </div>
               </div>
@@ -931,46 +921,62 @@ export default function AdminConfiguracionPage() {
                 </p>
               </div>
 
-              {/* Tiempo de Tolerancia */}
+              {/* Tiempo de Tolerancia Diferenciado y Costo de Reprogramación */}
               <div className="p-5 bg-zinc-950 rounded-2xl border border-white/5 space-y-4">
                 <div className="flex justify-between items-center">
                   <label className="text-xs font-black uppercase tracking-widest text-zinc-400 flex items-center gap-1.5">
-                    <Clock className="w-4 h-4 text-amber-500" /> Tolerancia de Espera
+                    <Clock className="w-4 h-4 text-amber-500" /> Espera & Reprogramación
                   </label>
-                  <span className="text-lg font-black text-amber-400">
-                    {politicaAnticipos.tolerancia_minutos} min
+                  <span className="text-xs font-black text-amber-400">
+                    {politicaAnticipos.tolerancia_adelanto_min}m / {politicaAnticipos.tolerancia_total_min}m · Bs {politicaAnticipos.costo_reprogramacion_bs}
                   </span>
                 </div>
 
-                <div className="flex gap-2">
-                  {[5, 10, 15, 20].map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => setPoliticaAnticipos({ ...politicaAnticipos, tolerancia_minutos: mins })}
-                      className={`flex-1 py-2 text-xs font-black rounded-xl border transition-all ${
-                        Number(politicaAnticipos.tolerancia_minutos) === mins
-                          ? 'bg-amber-500 text-black border-amber-500 shadow-md shadow-amber-500/20'
-                          : 'bg-zinc-900 text-zinc-400 border-white/10 hover:border-amber-500/30'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
-                  ))}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-zinc-500 block mb-1">
+                      Espera Adelanto {politicaAnticipos.porcentaje_anticipo}% (min)
+                    </label>
+                    <Input
+                      type="number"
+                      min="0"
+                      max="60"
+                      value={politicaAnticipos.tolerancia_adelanto_min}
+                      onChange={(e) => setPoliticaAnticipos({ ...politicaAnticipos, tolerancia_adelanto_min: Number(e.target.value) })}
+                      className="bg-zinc-900 border-white/10 text-amber-400 font-black text-center text-base h-11"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-wider text-zinc-500 block mb-1">
+                      Espera Total 100% (min)
+                    </label>
+                    <Input
+                      type="number"
+                      min="0"
+                      max="60"
+                      value={politicaAnticipos.tolerancia_total_min}
+                      onChange={(e) => setPoliticaAnticipos({ ...politicaAnticipos, tolerancia_total_min: Number(e.target.value), tolerancia_minutos: Number(e.target.value) })}
+                      className="bg-zinc-900 border-white/10 text-emerald-400 font-black text-center text-base h-11"
+                    />
+                  </div>
                 </div>
 
-                <Input
-                  type="number"
-                  min="0"
-                  max="60"
-                  value={politicaAnticipos.tolerancia_minutos}
-                  onChange={(e) => setPoliticaAnticipos({ ...politicaAnticipos, tolerancia_minutos: Number(e.target.value) })}
-                  className="bg-zinc-900 border-white/10 text-white font-black text-center text-lg h-12"
-                  placeholder="15"
-                />
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-wider text-zinc-500 block mb-1">
+                    Costo Extra por Reprogramación (Bs)
+                  </label>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={politicaAnticipos.costo_reprogramacion_bs}
+                    onChange={(e) => setPoliticaAnticipos({ ...politicaAnticipos, costo_reprogramacion_bs: Number(e.target.value) })}
+                    className="bg-zinc-900 border-white/10 text-white font-black text-center text-base h-11"
+                  />
+                </div>
 
                 <p className="text-[11px] text-zinc-500 leading-tight">
-                  ⏱️ Minutos que el barbero esperará al cliente antes de que la cita se considere ausente o pase al siguiente en espera.
+                  ⏱️ Con {politicaAnticipos.porcentaje_anticipo}% se espera {politicaAnticipos.tolerancia_adelanto_min} min (reprog. Bs {politicaAnticipos.costo_reprogramacion_bs}). Con 100% se espera {politicaAnticipos.tolerancia_total_min} min (1ra reprog. gratis, luego Bs {politicaAnticipos.costo_reprogramacion_bs}).
                 </p>
               </div>
             </div>
@@ -990,6 +996,20 @@ export default function AdminConfiguracionPage() {
                 </div>
                 <div className="text-amber-500 shrink-0 ml-4">
                   {politicaAnticipos.permitir_pago_total ? <ToggleRight className="w-6 h-6 text-emerald-400" /> : <ToggleLeft className="w-6 h-6 text-zinc-600" />}
+                </div>
+              </div>
+
+              {/* Switch 1ra Reprogramación Gratis con Pago Total */}
+              <div 
+                onClick={() => setPoliticaAnticipos({ ...politicaAnticipos, reprogramacion_gratis_total: !politicaAnticipos.reprogramacion_gratis_total })}
+                className="p-4 bg-zinc-950 rounded-2xl border border-white/5 flex items-center justify-between cursor-pointer hover:border-white/10 transition-all"
+              >
+                <div>
+                  <p className="text-sm font-bold text-white">1ra Reprogramación GRATIS si pagó el 100%</p>
+                  <p className="text-xs text-zinc-400">Quien paga el total (100%) reprograma gratis su primera vez (luego Bs {politicaAnticipos.costo_reprogramacion_bs}); con {politicaAnticipos.porcentaje_anticipo}% siempre cuesta Bs {politicaAnticipos.costo_reprogramacion_bs}.</p>
+                </div>
+                <div className="shrink-0 ml-4">
+                  {politicaAnticipos.reprogramacion_gratis_total ? <ToggleRight className="w-6 h-6 text-emerald-400" /> : <ToggleLeft className="w-6 h-6 text-zinc-600" />}
                 </div>
               </div>
 

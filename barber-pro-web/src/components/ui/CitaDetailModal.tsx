@@ -12,6 +12,7 @@ import { useToast } from './Toast'
 import { createClient } from '@/lib/supabase/client'
 import { getBoliviaDateTimeStr, getBoliviaDateKey, getBoliviaTimeStr, parseBoliviaDate, BOLIVIA_TZ } from '@/lib/agenda/date-utils'
 import { generateSmartSlots, isTimeSlotAvailable, minutesToTimeString, timeStringToMinutes } from '@/lib/booking/booking-slots'
+import { evaluarReglaCita, parseReprogramacionesInfo } from '@/lib/citas/politica-reservas'
 
 interface CitaDetailModalProps {
   cita: AgendaCita | null
@@ -531,6 +532,26 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
                         <span className="text-white font-black text-sm">{formatCurrency(cita.precio - cita.anticipo_monto)}</span>
                       </div>
                     )}
+                    {(() => {
+                      const reglaInfo = evaluarReglaCita({
+                        precio: cita.precio,
+                        anticipo_monto: cita.anticipo_monto,
+                        notas: cita.notas,
+                        reprogramacion_estado: cita.reprogramacion_estado
+                      })
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] pt-1.5 border-t border-white/5 text-zinc-400">
+                          <span>⏱️ Espera máx.: <strong className="text-white">{reglaInfo.toleranciaMinutos} min</strong></span>
+                          <span>
+                            🔄 Reprog.:{' '}
+                            <strong className={reglaInfo.costoProximaReprogramacion === 0 ? 'text-emerald-400' : 'text-amber-400'}>
+                              {reglaInfo.costoProximaReprogramacion === 0 ? '1ra gratis' : `Bs ${reglaInfo.costoProximaReprogramacion} extra`}
+                            </strong>
+                            {reglaInfo.reprogramacionesCount > 0 ? ` (${reglaInfo.reprogramacionesCount} hecha/s)` : ''}
+                          </span>
+                        </div>
+                      )
+                    })()}
                   </div>
                 ) : (
                   <div className="flex justify-between items-center px-3 py-2.5 bg-red-500/5 rounded-xl border border-red-500/20">
@@ -567,6 +588,8 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
               {cita.notas && (() => {
                 const rawNotas = cita.notas
                   .replace(/\[Comprobante\]:\s*([^\s\n\r]+)/gi, '')
+                  .replace(/\[ComprobanteReprog\]:\s*([^\s\n\r]+)/gi, '')
+                  .replace(/\[ReprogSolicitadaCosto\]:\s*[^\n\r]*/gi, '')
                   .replace(/data:image\/[a-zA-Z]+;base64,[^\s\n\r]+/gi, '')
                   .trim()
 
@@ -678,45 +701,85 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
           <div className="px-5 py-4 border-t border-white/10 bg-zinc-900/50 shrink-0 space-y-2.5">
 
             {/* Solicitud de reprogramación pendiente */}
-            {(userRole === 'barbero' || userRole === 'admin' || userRole === 'coordinador') && cita.reprogramacion_estado === 'pendiente_aprobacion' && (
-              <div className="bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl space-y-2">
-                <p className="text-xs font-black uppercase text-amber-500 tracking-widest">Solicitud de Reprogramación</p>
-                <p className="text-xs text-zinc-300">
-                  El cliente solicita cambiar para:{' '}
-                  <span className="font-black text-white">
-                    {cita.fecha_hora_solicitada ? getBoliviaDateTimeStr(cita.fecha_hora_solicitada) : '—'}
-                  </span>
-                </p>
-                <div className="flex gap-2">
-                  <Button variant="primary" size="sm" className="flex-1" disabled={responding}
-                    onClick={async () => {
-                      setResponding(true)
-                      try {
-                        const res = await fetch('/api/citas/responder-reprogramacion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citaId: cita.id, respuesta: 'aceptar' }) })
-                        const data = await res.json()
-                        if (!res.ok) throw new Error(data.error || 'No se pudo aceptar')
-                        success('Reprogramación aceptada con éxito')
-                        onUpdate ? onUpdate() : window.location.reload()
-                        onClose()
-                      } catch (err: any) { error(err.message || 'No se pudo aceptar la reprogramación') } finally { setResponding(false) }
-                    }}
-                  >Aceptar</Button>
-                  <Button variant="danger" size="sm" className="flex-1" disabled={responding}
-                    onClick={async () => {
-                      setResponding(true)
-                      try {
-                        const res = await fetch('/api/citas/responder-reprogramacion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citaId: cita.id, respuesta: 'rechazar' }) })
-                        const data = await res.json()
-                        if (!res.ok) throw new Error(data.error || 'No se pudo rechazar')
-                        success('Reprogramación rechazada')
-                        onUpdate ? onUpdate() : window.location.reload()
-                        onClose()
-                      } catch (err: any) { error(err.message || 'No se pudo rechazar la reprogramación') } finally { setResponding(false) }
-                    }}
-                  >Rechazar</Button>
+            {(userRole === 'barbero' || userRole === 'admin' || userRole === 'coordinador') && cita.reprogramacion_estado === 'pendiente_aprobacion' && (() => {
+              const reprogParsed = parseReprogramacionesInfo(cita.notas)
+              const reglaReprogStaff = evaluarReglaCita({
+                precio: cita.precio,
+                anticipo_monto: cita.anticipo_monto,
+                notas: cita.notas,
+                reprogramacion_estado: cita.reprogramacion_estado
+              })
+              const costoReprogReq = reprogParsed.solicitadaCosto ?? reglaReprogStaff.costoProximaReprogramacion
+
+              return (
+                <div className="bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-black uppercase text-amber-500 tracking-widest">Solicitud de Reprogramación</p>
+                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                      costoReprogReq === 0
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                    }`}>
+                      {costoReprogReq === 0 ? '🎁 1ra Gratis (100%)' : `💳 Cargo: Bs ${costoReprogReq}`}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-300">
+                    El cliente solicita cambiar para:{' '}
+                    <span className="font-black text-white">
+                      {cita.fecha_hora_solicitada ? getBoliviaDateTimeStr(cita.fecha_hora_solicitada) : '—'}
+                    </span>
+                  </p>
+                  {reprogParsed.comprobanteReprogUrl && (
+                    <div className="rounded-lg overflow-hidden border border-amber-500/30 bg-zinc-950 p-2 space-y-1.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-black uppercase text-emerald-400">📷 Comprobante QR Reprogramación (Bs {costoReprogReq})</span>
+                        <a
+                          href={reprogParsed.comprobanteReprogUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-amber-400 hover:underline font-bold"
+                        >
+                          Abrir
+                        </a>
+                      </div>
+                      <img
+                        src={reprogParsed.comprobanteReprogUrl}
+                        alt="Comprobante de reprogramación"
+                        className="w-full max-h-36 object-contain rounded bg-black"
+                      />
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <Button variant="primary" size="sm" className="flex-1" disabled={responding}
+                      onClick={async () => {
+                        setResponding(true)
+                        try {
+                          const res = await fetch('/api/citas/responder-reprogramacion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citaId: cita.id, respuesta: 'aceptar' }) })
+                          const data = await res.json()
+                          if (!res.ok) throw new Error(data.error || 'No se pudo aceptar')
+                          success('Reprogramación aceptada con éxito')
+                          onUpdate ? onUpdate() : window.location.reload()
+                          onClose()
+                        } catch (err: any) { error(err.message || 'No se pudo aceptar la reprogramación') } finally { setResponding(false) }
+                      }}
+                    >Aceptar</Button>
+                    <Button variant="danger" size="sm" className="flex-1" disabled={responding}
+                      onClick={async () => {
+                        setResponding(true)
+                        try {
+                          const res = await fetch('/api/citas/responder-reprogramacion', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ citaId: cita.id, respuesta: 'rechazar' }) })
+                          const data = await res.json()
+                          if (!res.ok) throw new Error(data.error || 'No se pudo rechazar')
+                          success('Reprogramación rechazada')
+                          onUpdate ? onUpdate() : window.location.reload()
+                          onClose()
+                        } catch (err: any) { error(err.message || 'No se pudo rechazar la reprogramación') } finally { setResponding(false) }
+                      }}
+                    >Rechazar</Button>
+                  </div>
                 </div>
-              </div>
-            )}
+              )
+            })()}
 
             {/* Formulario Integral de Modificación y Reprogramación */}
             {showReprogramar ? (

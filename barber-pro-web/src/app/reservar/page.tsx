@@ -21,6 +21,7 @@ import Link from 'next/link'
 import { useBrand } from '@/components/providers/BrandProvider'
 import { generateSmartSlots, isTimeSlotAvailable, minutesToTimeString, timeStringToMinutes, formatTime12h } from '@/lib/booking/booking-slots'
 import { InlineCalendarPicker } from '@/components/ui/InlineCalendarPicker'
+import { DEFAULT_POLITICA_ANTICIPOS, normalizePoliticaAnticipos, type PoliticaAnticiposConfig } from '@/lib/citas/politica-reservas'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 
@@ -261,15 +262,7 @@ function ReservarContent() {
   const [tipoReserva, setTipoReserva] = useState<'adelanto_20' | 'pago_total' | 'sin_adelanto'>('adelanto_20')
 
   // Política de anticipos, tolerancia y anti-plantón
-  const [configAnticipos, setConfigAnticipos] = useState({
-    activo: true,
-    porcentaje_anticipo: 50,
-    permitir_pago_total: true,
-    permitir_sin_adelanto: false,
-    tolerancia_minutos: 15,
-    excluir_martes_2x1: true,
-    mensaje_cliente: 'Para asegurar tu espacio y evitar inasistencias que perjudiquen el flujo de trabajo, se requiere un anticipo del 50% o pago total por QR.'
-  })
+  const [configAnticipos, setConfigAnticipos] = useState<PoliticaAnticiposConfig>(DEFAULT_POLITICA_ANTICIPOS)
 
   const [formData, setFormData] = useState({
     servicio_id: '',
@@ -884,13 +877,7 @@ function ReservarContent() {
 
         if (configAnticiposRes?.valor) {
           try {
-            const parsedAnticipos = typeof configAnticiposRes.valor === 'string' ? JSON.parse(configAnticiposRes.valor) : configAnticiposRes.valor
-            if (parsedAnticipos && typeof parsedAnticipos === 'object') {
-              setConfigAnticipos(prev => ({
-                ...prev,
-                ...parsedAnticipos
-              }))
-            }
+            setConfigAnticipos(normalizePoliticaAnticipos(configAnticiposRes.valor))
           } catch (e) {
             console.warn('Error parseando politica_anticipos:', e)
           }
@@ -1296,7 +1283,9 @@ function ReservarContent() {
       let tipoReservaEfectivo = 'sin_adelanto'
 
       const pctAnticipoSubmit = Number(configAnticipos.porcentaje_anticipo) || 50
-      const toleranciaMinutosSubmit = Number(configAnticipos.tolerancia_minutos) || 15
+      const tolAdelantoSubmit = Number(configAnticipos.tolerancia_adelanto_min ?? 5)
+      const tolTotalSubmit = Number(configAnticipos.tolerancia_total_min ?? 10)
+      const costoReprogSubmit = Number(configAnticipos.costo_reprogramacion_bs ?? 5)
       const anticipoDinamicoSubmit = Math.round((precioFinalTotal * pctAnticipoSubmit) / 100)
 
       if (!esGratis) {
@@ -1310,15 +1299,17 @@ function ReservarContent() {
         tipoReservaEfectivo = tipoReserva
       }
 
+      const toleranciaMinutosSubmit = (esGratis || tipoReservaEfectivo === 'pago_total') ? tolTotalSubmit : tolAdelantoSubmit
+
       let notaReserva = ''
       if (esGratis) {
         notaReserva = '[Reserva]: Servicio Gratuito (10mo corte / beneficio 100% descuento)'
       } else if (tipoReservaEfectivo === 'sin_adelanto') {
-        notaReserva = '[Reserva]: Sin adelanto (Pago en local)'
+        notaReserva = `[Reserva]: Sin adelanto (Pago en local) - Tolerancia: ${tolAdelantoSubmit} min`
       } else if (tipoReservaEfectivo === 'pago_total') {
-        notaReserva = `[Reserva QR]: Pago Completo por QR (Bs ${precioFinalTotal}) - Tolerancia: ${toleranciaMinutosSubmit} min`
+        notaReserva = `[Reserva QR]: Pago Completo 100% por QR (Bs ${precioFinalTotal}) - Tolerancia: ${toleranciaMinutosSubmit} min | Reprog: 1ra gratis, luego Bs ${costoReprogSubmit}`
       } else {
-        notaReserva = `[Reserva QR]: Adelanto del ${pctAnticipoSubmit}% (Bs ${anticipoCalculado}) por Reserva - Tolerancia: ${toleranciaMinutosSubmit} min`
+        notaReserva = `[Reserva QR]: Adelanto del ${pctAnticipoSubmit}% (Bs ${anticipoCalculado}) por Reserva - Tolerancia: ${toleranciaMinutosSubmit} min | Reprog: Bs ${costoReprogSubmit} extra`
       }
       notasFinales = notasFinales ? `${notasFinales}\n${notaReserva}` : notaReserva
 
@@ -1509,7 +1500,9 @@ function ReservarContent() {
         fecha_hora: fechaHora,
         precio: precioFinalTotal,
         anticipo_pagado: anticipoCalculado,
-        tipo_reserva: tipoReserva,
+        tipo_reserva: tipoReservaEfectivo,
+        tolerancia_minutos: toleranciaMinutosSubmit,
+        costo_reprogramacion_bs: costoReprogSubmit,
         servicios: servicio ? { nombre: servicio.nombre, duracion_minutos: servicio.duracion_minutos, precio: servicio.precio } : null,
         profiles: barbero ? { full_name: barbero.full_name, phone: barbero.phone } : null,
       })
@@ -1622,7 +1615,10 @@ function ReservarContent() {
   const totalReserva = Math.max(0, precioServicio + totalProductos - descuentoCruzado)
 
   const pctAnticipo = Number(configAnticipos.porcentaje_anticipo) || 50
-  const toleranciaMinutos = Number(configAnticipos.tolerancia_minutos) || 15
+  const tolAdelanto = Number(configAnticipos.tolerancia_adelanto_min ?? 5)
+  const tolTotal = Number(configAnticipos.tolerancia_total_min ?? 10)
+  const costoReprog = Number(configAnticipos.costo_reprogramacion_bs ?? 5)
+  const toleranciaMinutos = tipoReserva === 'pago_total' ? tolTotal : tolAdelanto
   const anticipoDinamico = configAnticipos.activo
     ? Math.round((totalReserva * pctAnticipo) / 100)
     : Math.min(20, totalReserva)
@@ -1777,12 +1773,38 @@ function ReservarContent() {
               )}
             </div>
 
-            {/* Aviso de Llegada al Local */}
-            <div className="p-4 bg-zinc-900/60 border border-white/5 rounded-2xl flex items-center gap-3">
-              <span className="text-xl shrink-0">📍</span>
-              <p className="text-xs text-zinc-300 font-medium leading-relaxed">
-                Solo deben presentarse en <strong>BarberSite</strong> <strong>5 minutos antes</strong> de su horario e indicar su nombre en recepción o al especialista asignado.
-              </p>
+            {/* Aviso de Llegada y Reglas de tu Reserva */}
+            <div className="p-4 bg-zinc-900/80 border border-white/10 rounded-2xl space-y-2.5">
+              <div className="flex items-start gap-3">
+                <span className="text-xl shrink-0">📍</span>
+                <p className="text-xs text-zinc-300 font-medium leading-relaxed">
+                  Preséntate en <strong>BarberSite</strong> e indica tu nombre en recepción o al especialista asignado.
+                </p>
+              </div>
+              {createdCita?.precio > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-white/5 text-[11px]">
+                  <div className="px-3 py-2 rounded-xl bg-zinc-950/80 border border-white/5 flex items-center gap-2">
+                    <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span className="text-zinc-300">
+                      Espera máx.:{' '}
+                      <strong className="text-white">
+                        {createdCita?.tolerancia_minutos ?? (createdCita?.tipo_reserva === 'pago_total' ? 10 : 5)} min
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-xl bg-zinc-950/80 border border-white/5 flex items-center gap-2">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="text-zinc-300">
+                      Reprogramar:{' '}
+                      <strong className={createdCita?.tipo_reserva === 'pago_total' ? 'text-emerald-400' : 'text-amber-400'}>
+                        {createdCita?.tipo_reserva === 'pago_total'
+                          ? `1ra gratis (luego Bs ${createdCita?.costo_reprogramacion_bs ?? 5})`
+                          : `Bs ${createdCita?.costo_reprogramacion_bs ?? 5} extra`}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Acciones */}
@@ -3851,64 +3873,100 @@ function ReservarContent() {
                         {aplicaPoliticaAnticipo && !configAnticipos.permitir_sin_adelanto && promoElegida?.tipo !== '2x1' && (
                           <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl mb-2 flex items-start gap-3">
                             <ShieldCheck className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-                            <div className="space-y-1">
+                            <div className="space-y-1.5 flex-1">
                               <p className="text-xs font-black uppercase tracking-wider text-amber-400">
-                                🛡️ Política de Reserva con Anticipo ({pctAnticipo}%) o Pago Total
+                                🛡️ Política de Reserva Obligatoria ({pctAnticipo}% o 100% QR)
                               </p>
                               <p className="text-[11px] text-zinc-300 font-medium leading-relaxed">
-                                {configAnticipos.mensaje_cliente || `Para asegurar tu espacio y evitar inasistencias que perjudiquen el flujo de trabajo, se requiere un anticipo del ${pctAnticipo}% o pago total por QR.`}
+                                {configAnticipos.mensaje_cliente}
                               </p>
-                              <p className="text-[11px] text-amber-300 font-bold flex items-center gap-1.5 pt-0.5">
-                                <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                <span>Tiempo de tolerancia para tu llegada: <strong>{toleranciaMinutos} minutos</strong>.</span>
-                              </p>
+                              <div className="flex flex-wrap gap-2 pt-1 text-[10px] font-bold">
+                                <span className="px-2.5 py-1 rounded-lg bg-zinc-950/80 border border-amber-500/20 text-amber-300">
+                                  50%: Espera {tolAdelanto} min · Reprog. +Bs {costoReprog}
+                                </span>
+                                <span className="px-2.5 py-1 rounded-lg bg-zinc-950/80 border border-emerald-500/20 text-emerald-300">
+                                  100%: Espera {tolTotal} min · 1ra reprog. GRATIS
+                                </span>
+                              </div>
                             </div>
                           </div>
                         )}
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className={`grid grid-cols-1 ${sinAdelantoBloqueado ? 'sm:grid-cols-2' : 'sm:grid-cols-3'} gap-3`}>
                           <button
                             type="button"
                             onClick={() => { if (promoElegida?.tipo !== '2x1') setTipoReserva('adelanto_20') }}
-                            className={`p-4 rounded-2xl border text-left transition-all ${promoElegida?.tipo === '2x1' ? 'opacity-40 cursor-not-allowed border-zinc-800 bg-zinc-950' : tipoReserva === 'adelanto_20' ? 'border-amber-500 bg-amber-500/10 shadow-[0_0_20px_rgba(245,158,11,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-amber-500/30'}`}
+                            className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between ${promoElegida?.tipo === '2x1' ? 'opacity-40 cursor-not-allowed border-zinc-800 bg-zinc-950' : tipoReserva === 'adelanto_20' ? 'border-amber-500 bg-amber-500/10 shadow-[0_0_20px_rgba(245,158,11,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-amber-500/30'}`}
                           >
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="font-black text-sm text-white">
-                                {configAnticipos.activo ? `Adelanto ${pctAnticipo}% (Bs ${anticipoDinamico})` : `Adelanto Bs ${anticipoDinamico} (QR)`}
-                              </span>
-                              {promoElegida?.tipo !== '2x1' && <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500 text-black font-black">RECOMENDADO</span>}
+                            <div>
+                              <div className="flex justify-between items-center gap-2 mb-1.5">
+                                <span className="font-black text-sm text-white">
+                                  {configAnticipos.activo ? `Adelanto ${pctAnticipo}% (${formatCurrency(anticipoDinamico)})` : `Adelanto ${formatCurrency(anticipoDinamico)}`}
+                                </span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 font-black shrink-0">
+                                  MITAD QR
+                                </span>
+                              </div>
+                              <ul className="space-y-1 text-[11px] text-zinc-300">
+                                <li className="flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <span>Espera máxima: <strong className="text-white">{tolAdelanto} min</strong></span>
+                                </li>
+                                <li className="flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <span>Reprogramar: <strong className="text-amber-300">+Bs {costoReprog} extra</strong></span>
+                                </li>
+                              </ul>
                             </div>
-                            <p className="text-xs text-zinc-400">Tolerancia de {toleranciaMinutos} min. Cita asegurada.</p>
+                            <p className="text-[10px] text-zinc-500 font-bold mt-2.5 pt-2 border-t border-white/5">
+                              Saldo restante en local: {formatCurrency(Math.max(0, totalReserva - anticipoDinamico))}
+                            </p>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => setTipoReserva('pago_total')}
-                            className={`p-4 rounded-2xl border text-left transition-all ${tipoReserva === 'pago_total' ? 'border-emerald-500 bg-emerald-500/10 shadow-[0_0_20px_rgba(16,185,129,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-emerald-500/30'}`}
+                            className={`p-4 rounded-2xl border text-left transition-all flex flex-col justify-between ${tipoReserva === 'pago_total' ? 'border-emerald-500 bg-emerald-500/10 shadow-[0_0_20px_rgba(16,185,129,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-emerald-500/30'}`}
                           >
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="font-black text-sm text-emerald-400">Pagar Total 100% (QR)</span>
-                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500 text-black font-black">{promoElegida?.tipo === '2x1' ? 'OBLIGATORIO 2×1' : 'COMPLETO'}</span>
+                            <div>
+                              <div className="flex justify-between items-center gap-2 mb-1.5">
+                                <span className="font-black text-sm text-emerald-400">Pago Total 100% ({formatCurrency(totalReserva)})</span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500 text-black font-black shrink-0">
+                                  {promoElegida?.tipo === '2x1' ? 'OBLIGATORIO 2×1' : 'RECOMENDADO'}
+                                </span>
+                              </div>
+                              <ul className="space-y-1 text-[11px] text-zinc-300">
+                                <li className="flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span>Espera máxima: <strong className="text-white">{tolTotal} min</strong></span>
+                                </li>
+                                <li className="flex items-center gap-1.5">
+                                  <Gift className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span>
+                                    <strong className="text-emerald-300">1ra reprog. GRATIS</strong> (luego Bs {costoReprog})
+                                  </span>
+                                </li>
+                              </ul>
                             </div>
-                            <p className="text-xs text-zinc-400">Tolerancia de {toleranciaMinutos} min. Cita 100% pagada y asegurada.</p>
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={sinAdelantoBloqueado}
-                            onClick={() => { if (!sinAdelantoBloqueado) setTipoReserva('sin_adelanto') }}
-                            className={`p-4 rounded-2xl border text-left transition-all ${sinAdelantoBloqueado ? 'opacity-40 cursor-not-allowed border-zinc-800 bg-zinc-950/60' : tipoReserva === 'sin_adelanto' ? 'border-red-500 bg-red-500/10 shadow-[0_0_20px_rgba(239,68,68,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-red-500/30'}`}
-                          >
-                            <div className="flex justify-between items-center mb-1">
-                              <span className="font-black text-sm text-red-400">Pagar en Local (Bs 0 QR)</span>
-                              {sinAdelantoBloqueado && <span className="text-[10px] px-2 py-0.5 rounded-full bg-red-500/30 text-red-300 font-black">NO DISPONIBLE</span>}
-                            </div>
-                            <p className="text-xs text-zinc-400">
-                              {sinAdelantoBloqueado 
-                                ? 'Se requiere anticipo previo para asegurar la reserva y evitar ausencias.' 
-                                : 'Estar 5 minutos antes de tu cita o el turno se pasa a otro cliente.'}
+                            <p className="text-[10px] text-emerald-400/80 font-bold mt-2.5 pt-2 border-t border-white/5">
+                              ✓ Cita 100% cancelada · Sin cobro extra en caja
                             </p>
                           </button>
+
+                          {!sinAdelantoBloqueado && (
+                            <button
+                              type="button"
+                              onClick={() => setTipoReserva('sin_adelanto')}
+                              className={`p-4 rounded-2xl border text-left transition-all ${tipoReserva === 'sin_adelanto' ? 'border-red-500 bg-red-500/10 shadow-[0_0_20px_rgba(239,68,68,0.15)]' : 'border-zinc-800 bg-zinc-950 hover:border-red-500/30'}`}
+                            >
+                              <div className="flex justify-between items-center mb-1">
+                                <span className="font-black text-sm text-red-400">Pagar en Local (Bs 0 QR)</span>
+                              </div>
+                              <p className="text-xs text-zinc-400">
+                                Estar 5 minutos antes de tu cita o el turno se pasa a otro cliente.
+                              </p>
+                            </button>
+                          )}
                         </div>
                       </div>
                     )}
@@ -3923,22 +3981,42 @@ function ReservarContent() {
                     )}
 
                     {tipoReserva === 'adelanto_20' && totalReserva > 0 && (
-                      <div className="mt-6 p-5 bg-amber-500/10 border border-amber-500/30 rounded-2xl">
-                        <p className="text-xs font-black text-amber-400 uppercase tracking-widest mb-1">
-                          ✅ Beneficio Adelanto {pctAnticipo}% ({formatCurrency(anticipoDinamico)}):
+                      <div className="mt-6 p-5 bg-amber-500/10 border border-amber-500/30 rounded-2xl space-y-2.5">
+                        <p className="text-xs font-black text-amber-400 uppercase tracking-widest">
+                          📌 Reglas con Adelanto del {pctAnticipo}% ({formatCurrency(anticipoDinamico)}):
                         </p>
-                        <p className="text-xs text-zinc-300 font-medium">
-                          Con tu adelanto de {formatCurrency(anticipoDinamico)} tienes una tolerancia de <strong>{toleranciaMinutos} min</strong> el día de tu cita. Tu turno queda asegurado y puedes reprogramar si te surge un imprevisto.
-                        </p>
+                        <ul className="text-xs text-zinc-200 space-y-1.5 font-medium">
+                          <li>• <strong>Tiempo de espera:</strong> Te esperamos máximo <strong>{tolAdelanto} minutos</strong> desde la hora reservada.</li>
+                          <li>• <strong>Reprogramación:</strong> Si deseas cambiar de fecha u hora, tiene un costo adicional obligatorio de <strong>Bs {costoReprog}</strong>.</li>
+                          <li>• <strong>Saldo restante:</strong> Abonarás <strong>{formatCurrency(Math.max(0, totalReserva - anticipoDinamico))}</strong> en el local al finalizar tu cita.</li>
+                        </ul>
+                        {promoElegida?.tipo !== '2x1' && (
+                          <div className="pt-2 border-t border-amber-500/20 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <span className="text-amber-300/90 font-semibold">
+                              💡 ¿Quieres <strong>{tolTotal} min</strong> de espera y tu <strong>1ra reprogramación gratis</strong>?
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setTipoReserva('pago_total')}
+                              className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-black uppercase tracking-wider text-[10px] transition-colors cursor-pointer"
+                            >
+                              Cambiar a 100% →
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
 
                     {tipoReserva === 'pago_total' && totalReserva > 0 && (
-                      <div className="mt-6 p-5 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl">
-                        <p className="text-xs font-black text-emerald-400 uppercase tracking-widest mb-1">✅ Beneficio Pago Total 100%:</p>
-                        <p className="text-xs text-zinc-300 font-medium">
-                          Con tu pago completo del 100% tienes una tolerancia de <strong>{toleranciaMinutos} min</strong>. Evitas trámites en caja al salir y tu cita queda asegurada con máxima prioridad.
+                      <div className="mt-6 p-5 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl space-y-2">
+                        <p className="text-xs font-black text-emerald-400 uppercase tracking-widest">
+                          ✅ Beneficios Exclusivos · Pago Total 100% ({formatCurrency(totalReserva)}):
                         </p>
+                        <ul className="text-xs text-zinc-200 space-y-1.5 font-medium">
+                          <li>• <strong>Mayor espera:</strong> Tienes hasta <strong>{tolTotal} minutos</strong> de tolerancia al llegar.</li>
+                          <li>• <strong>1ra Reprogramación GRATIS:</strong> Tu primer cambio de horario es <strong>sin costo (Bs 0)</strong>; a partir de la 2da reprogramación aplica un cargo de <strong>Bs {costoReprog}</strong>.</li>
+                          <li>• <strong>Cita liquidada:</strong> Tu servicio queda 100% cubierto, sin filas ni pagos pendientes en caja.</li>
+                        </ul>
                       </div>
                     )}
 
@@ -4201,10 +4279,14 @@ function ReservarContent() {
                           </span>
                           <span className="font-black text-4xl text-amber-500 drop-shadow-[0_0_10px_rgba(245,158,11,0.3)]">{formatCurrency(anticipo)}</span>
                         </div>
-                        <p className="text-[10px] text-zinc-500 mt-4 text-center uppercase tracking-widest font-bold">
-                          {tipoReserva === 'sin_adelanto'
-                            ? 'Pago pendiente en local. Debe presentarse con anticipación.'
-                            : `Pago por QR verificado por administración. Tolerancia de ${toleranciaMinutos} min.`}
+                        <p className="text-[10px] text-zinc-400 mt-4 text-center uppercase tracking-widest font-bold leading-relaxed">
+                          {totalReserva === 0
+                            ? 'Servicio gratuito confirmado al instante.'
+                            : tipoReserva === 'sin_adelanto'
+                              ? 'Pago pendiente en local. Debe presentarse con anticipación.'
+                              : tipoReserva === 'pago_total'
+                                ? `Pago 100% QR · Espera ${tolTotal} min · 1ra reprog. gratis (luego Bs ${costoReprog})`
+                                : `Adelanto ${pctAnticipo}% QR · Espera ${tolAdelanto} min · Reprog. Bs ${costoReprog} extra`}
                         </p>
                       </div>
                     </div>

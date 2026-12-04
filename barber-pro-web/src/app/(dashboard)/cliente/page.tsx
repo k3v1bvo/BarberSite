@@ -21,6 +21,7 @@ import {
   Edit3, Save, CreditCard, Upload, Receipt, Lock, KeyRound, LogOut, UserCog, Megaphone
 } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
+import { DEFAULT_POLITICA_ANTICIPOS, evaluarReglaCita, normalizePoliticaAnticipos, type PoliticaAnticiposConfig } from '@/lib/citas/politica-reservas'
 
 interface CardData {
   profile: { full_name: string; email: string; phone: string | null }
@@ -45,10 +46,11 @@ interface CardData {
 }
 
 interface Cita {
-  id: string; estado: string; precio: number; fecha_hora: string; notas: string | null
+  id: string; estado: string; precio: number; anticipo_monto?: number | null; fecha_hora: string; notas: string | null
   reprogramacion_estado?: string | null; fecha_hora_solicitada?: string | null
   servicios?: { nombre: string; descripcion: string | null }
   barberos?: { full_name: string }
+  profiles?: { full_name?: string; qr_code_url?: string | null }
 }
 
 const NIVEL_CONFIG: Record<string, any> = {
@@ -88,7 +90,10 @@ export default function ClientePage() {
   // Reprogramar
   const [reprogramarModal, setReprogramarModal] = useState<{ open: boolean; citaId: string | null }>({ open: false, citaId: null })
   const [reprogramarData, setReprogramarData] = useState({ fecha: '', hora: '' })
+  const [reprogramarComprobanteUrl, setReprogramarComprobanteUrl] = useState('')
   const [submittingReprogramar, setSubmittingReprogramar] = useState(false)
+  const [politicaAnticipos, setPoliticaAnticipos] = useState<PoliticaAnticiposConfig>(DEFAULT_POLITICA_ANTICIPOS)
+  const [qrGeneral, setQrGeneral] = useState('')
 
   // Cumpleaños edit & Carnet upload
   const [editingBirthday, setEditingBirthday] = useState(false)
@@ -159,13 +164,29 @@ export default function ClientePage() {
       const { data: { user: authUser } } = await supabase.auth.getUser()
       if (!authUser) return router.push('/login')
 
-      const [cardRes, citasRes] = await Promise.all([
+      const [cardRes, citasRes, configsRes] = await Promise.all([
         fetch('/api/lealtad/cliente-card', { cache: 'no-store' }),
         supabase.from('citas')
-          .select('*, servicios(nombre, descripcion), profiles!barbero_id(full_name)')
+          .select('*, servicios(nombre, descripcion), profiles!barbero_id(full_name, qr_code_url)')
           .eq('cliente_id', authUser.id)
-          .order('fecha_hora', { ascending: true })
+          .order('fecha_hora', { ascending: true }),
+        supabase.from('configuraciones')
+          .select('llave, valor')
+          .in('llave', ['politica_anticipos', 'qr_pago'])
       ])
+
+      if (configsRes.data) {
+        const polRow = configsRes.data.find((c: any) => c.llave === 'politica_anticipos')
+        const qrRow = configsRes.data.find((c: any) => c.llave === 'qr_pago')
+        if (polRow?.valor) {
+          setPoliticaAnticipos(normalizePoliticaAnticipos(polRow.valor))
+        }
+        if (qrRow?.valor?.url) {
+          setQrGeneral(qrRow.valor.url)
+        } else if (typeof qrRow?.valor === 'string') {
+          setQrGeneral(qrRow.valor)
+        }
+      }
 
       if (cardRes.ok) {
         const cData = await cardRes.json()
@@ -283,24 +304,36 @@ export default function ClientePage() {
       toastError('Selecciona una nueva fecha y hora')
       return
     }
+    const citaTarget = citasProximas.find(c => c.id === reprogramarModal.citaId)
+    const reglaTarget = citaTarget ? evaluarReglaCita(citaTarget, politicaAnticipos) : null
+    const qrTarget = (citaTarget as any)?.profiles?.qr_code_url || qrGeneral || ''
+
+    if (reglaTarget && reglaTarget.costoProximaReprogramacion > 0 && qrTarget && !reprogramarComprobanteUrl) {
+      toastError(`Debes adjuntar el comprobante QR de Bs ${reglaTarget.costoProximaReprogramacion} para solicitar la reprogramación.`)
+      return
+    }
+
     setSubmittingReprogramar(true)
     try {
       const res = await fetch('/api/citas/solicitar-reprogramacion', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          cita_id: reprogramarModal.citaId, 
-          nueva_fecha: reprogramarData.fecha, 
-          nueva_hora: reprogramarData.hora 
+        body: JSON.stringify({
+          cita_id: reprogramarModal.citaId,
+          nueva_fecha: reprogramarData.fecha,
+          nueva_hora: reprogramarData.hora,
+          comprobante_reprog_url: reprogramarComprobanteUrl || undefined
         })
       })
-      if (!res.ok) throw new Error('Error al solicitar reprogramación')
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Error al solicitar reprogramación')
       success('Solicitud enviada al barbero. Se te notificará cuando responda.')
       setReprogramarModal({ open: false, citaId: null })
       setReprogramarData({ fecha: '', hora: '' })
+      setReprogramarComprobanteUrl('')
       loadData()
     } catch (e: any) {
-      toastError('Error al solicitar reprogramación')
+      toastError(e?.message || 'Error al solicitar reprogramación')
     } finally {
       setSubmittingReprogramar(false)
     }
@@ -1042,6 +1075,27 @@ export default function ClientePage() {
                         </div>
                       </div>
 
+                      {/* Reglas de Tolerancia y Reprogramación de la Cita */}
+                      {cita.precio > 0 && (() => {
+                        const reglaCitaCard = evaluarReglaCita(cita, politicaAnticipos)
+                        return (
+                          <div className="mt-3 flex flex-wrap items-center gap-2 text-[10px]">
+                            <span className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-white/10 text-zinc-300 font-bold">
+                              ⏱️ Espera máx.: <strong className="text-white">{reglaCitaCard.toleranciaMinutos} min</strong>
+                            </span>
+                            <span className={`px-2.5 py-1 rounded-lg border font-bold ${
+                              reglaCitaCard.costoProximaReprogramacion === 0
+                                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                                : 'bg-amber-500/10 border-amber-500/25 text-amber-300'
+                            }`}>
+                              🔄 {reglaCitaCard.costoProximaReprogramacion === 0
+                                ? '1ra reprogramación GRATIS'
+                                : `Reprogramar: +Bs ${reglaCitaCard.costoProximaReprogramacion}`}
+                            </span>
+                          </div>
+                        )
+                      })()}
+
                       {/* Botón Destacado de Comprobante de Cita */}
                       <div className="mt-3.5 pt-3 border-t border-white/5 flex items-center gap-2">
                         <button
@@ -1057,7 +1111,10 @@ export default function ClientePage() {
                         <div className="mt-2 flex gap-2">
                           <button
                             className="flex-1 text-[10px] font-black uppercase tracking-widest text-zinc-400 bg-white/5 hover:bg-white/10 hover:text-white transition-all py-2 rounded-xl border border-white/10 active:scale-95"
-                            onClick={() => setReprogramarModal({ open: true, citaId: cita.id })}
+                            onClick={() => {
+                              setReprogramarComprobanteUrl('')
+                              setReprogramarModal({ open: true, citaId: cita.id })
+                            }}
                             disabled={cita.reprogramacion_estado === 'pendiente_aprobacion'}
                           >
                             Reprogramar
@@ -1325,93 +1382,160 @@ export default function ClientePage() {
       )}
 
       {/* Modal de Reprogramación Mobile Responsive */}
-      {reprogramarModal.open && (
-        <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-300">
-          <div className="w-full sm:max-w-md bg-zinc-950 border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col animate-in slide-in-from-bottom-5 duration-300">
-            {/* Handle visual indicator for mobile */}
-            <div className="w-12 h-1 bg-zinc-800 rounded-full mx-auto my-2.5 sm:hidden shrink-0" />
+      {reprogramarModal.open && (() => {
+        const citaActualReprog = citasProximas.find(c => c.id === reprogramarModal.citaId)
+        const reglaReprogModal = citaActualReprog ? evaluarReglaCita(citaActualReprog, politicaAnticipos) : null
+        const activeQrReprog = (citaActualReprog as any)?.profiles?.qr_code_url || qrGeneral || ''
+        const requiereQrExtra = Boolean(reglaReprogModal && reglaReprogModal.costoProximaReprogramacion > 0 && activeQrReprog)
 
-            {/* Header */}
-            <div className="px-6 pt-2 pb-4 border-b border-white/5 flex items-center justify-between shrink-0">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-amber-500" />
-                  <h3 className="text-lg font-black uppercase tracking-tight text-white">Solicitar Reprogramación</h3>
+        return (
+          <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-300">
+            <div className="w-full sm:max-w-md bg-zinc-950 border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col animate-in slide-in-from-bottom-5 duration-300">
+              {/* Handle visual indicator for mobile */}
+              <div className="w-12 h-1 bg-zinc-800 rounded-full mx-auto my-2.5 sm:hidden shrink-0" />
+
+              {/* Header */}
+              <div className="px-6 pt-2 pb-4 border-b border-white/5 flex items-center justify-between shrink-0">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-amber-500" />
+                    <h3 className="text-lg font-black uppercase tracking-tight text-white">Solicitar Reprogramación</h3>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-0.5 font-medium">Cambio de fecha y hora para tu cita</p>
                 </div>
-                <p className="text-xs text-zinc-400 mt-0.5 font-medium">Cambio de fecha y hora para tu cita</p>
-              </div>
-              <button
-                onClick={() => setReprogramarModal({ open: false, citaId: null })}
-                className="w-9 h-9 rounded-full bg-white/5 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-6 space-y-5 overflow-y-auto">
-              <div className="bg-amber-500/10 border border-amber-500/20 p-3.5 rounded-2xl flex items-start gap-3">
-                <Clock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                <p className="text-xs text-amber-200/80 leading-relaxed font-medium">
-                  Al enviar la solicitud, el barbero recibirá una notificación para autorizar el nuevo horario.
-                </p>
+                <button
+                  onClick={() => {
+                    setReprogramarComprobanteUrl('')
+                    setReprogramarModal({ open: false, citaId: null })
+                  }}
+                  className="w-9 h-9 rounded-full bg-white/5 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <X size={18} />
+                </button>
               </div>
 
-              <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">
-                    Nueva Fecha Deseada
-                  </label>
-                  <div className="relative">
-                    <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
-                    <input
-                      type="date"
-                      min={new Date().toISOString().split('T')[0]}
-                      value={reprogramarData.fecha}
-                      onChange={e => setReprogramarData({ ...reprogramarData, fecha: e.target.value })}
-                      className="w-full h-12 bg-zinc-900 border border-white/10 rounded-2xl pl-10 pr-4 text-sm font-bold text-white focus:border-amber-500/50 outline-none transition-all appearance-none"
-                    />
+              {/* Body */}
+              <div className="p-6 space-y-5 overflow-y-auto">
+                {reglaReprogModal && reglaReprogModal.costoProximaReprogramacion === 0 ? (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 p-4 rounded-2xl space-y-1.5">
+                    <p className="text-xs font-black uppercase tracking-wider text-emerald-400">
+                      🎁 1ra Reprogramación SIN COSTO (Bs 0)
+                    </p>
+                    <p className="text-xs text-zinc-300 leading-relaxed font-medium">
+                      {reglaReprogModal.mensajeReprogramacion}
+                    </p>
+                  </div>
+                ) : reglaReprogModal && reglaReprogModal.costoProximaReprogramacion > 0 ? (
+                  <div className="bg-amber-500/10 border border-amber-500/30 p-4 rounded-2xl space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-black uppercase tracking-wider text-amber-400">
+                        ⚠️ Costo Extra: Bs {reglaReprogModal.costoProximaReprogramacion}
+                      </p>
+                      <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500 text-black">
+                        REQUERIDO
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-200 leading-relaxed font-medium">
+                      {reglaReprogModal.mensajeReprogramacion}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="bg-amber-500/10 border border-amber-500/20 p-3.5 rounded-2xl flex items-start gap-3">
+                    <Clock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+                    <p className="text-xs text-amber-200/80 leading-relaxed font-medium">
+                      Al enviar la solicitud, el barbero recibirá una notificación para autorizar el nuevo horario.
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">
+                      Nueva Fecha Deseada
+                    </label>
+                    <div className="relative">
+                      <Calendar className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+                      <input
+                        type="date"
+                        min={new Date().toISOString().split('T')[0]}
+                        value={reprogramarData.fecha}
+                        onChange={e => setReprogramarData({ ...reprogramarData, fecha: e.target.value })}
+                        className="w-full h-12 bg-zinc-900 border border-white/10 rounded-2xl pl-10 pr-4 text-sm font-bold text-white focus:border-amber-500/50 outline-none transition-all appearance-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">
+                      Nueva Hora Deseada
+                    </label>
+                    <div className="relative">
+                      <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
+                      <input
+                        type="time"
+                        value={reprogramarData.hora}
+                        onChange={e => setReprogramarData({ ...reprogramarData, hora: e.target.value })}
+                        className="w-full h-12 bg-zinc-900 border border-white/10 rounded-2xl pl-10 pr-4 text-sm font-bold text-white focus:border-amber-500/50 outline-none transition-all appearance-none"
+                      />
+                    </div>
                   </div>
                 </div>
 
-                <div className="space-y-1.5">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-zinc-500 ml-1">
-                    Nueva Hora Deseada
-                  </label>
-                  <div className="relative">
-                    <Clock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-500 pointer-events-none" />
-                    <input
-                      type="time"
-                      value={reprogramarData.hora}
-                      onChange={e => setReprogramarData({ ...reprogramarData, hora: e.target.value })}
-                      className="w-full h-12 bg-zinc-900 border border-white/10 rounded-2xl pl-10 pr-4 text-sm font-bold text-white focus:border-amber-500/50 outline-none transition-all appearance-none"
+                {/* QR + Comprobante para el recargo de Bs 5 */}
+                {requiereQrExtra && reglaReprogModal && (
+                  <div className="p-4 bg-zinc-900/90 border border-amber-500/30 rounded-2xl space-y-3">
+                    <p className="text-[11px] font-black uppercase tracking-wider text-amber-400 text-center">
+                      Escanea y Sube Comprobante de Bs {reglaReprogModal.costoProximaReprogramacion}
+                    </p>
+                    <div className="flex flex-col items-center">
+                      <div className="p-2 bg-white rounded-xl shadow mb-2">
+                        <img src={activeQrReprog} alt="QR Reprogramación" className="w-36 h-36 object-contain rounded-lg" />
+                      </div>
+                      <a
+                        href={activeQrReprog}
+                        download="QR_Reprogramacion.png"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[11px] font-black uppercase tracking-wider text-amber-400 hover:underline"
+                      >
+                        📥 Descargar / Ver QR
+                      </a>
+                    </div>
+                    <ImageUpload
+                      label={`Captura QR Bs ${reglaReprogModal.costoProximaReprogramacion} (Obligatorio)`}
+                      defaultImage={reprogramarComprobanteUrl || undefined}
+                      onUploadSuccess={(url) => setReprogramarComprobanteUrl(url)}
+                      onUploadError={(err) => toastError(err)}
                     />
                   </div>
-                </div>
+                )}
               </div>
-            </div>
 
-            {/* Footer */}
-            <div className="p-6 pt-2 border-t border-white/5 bg-zinc-950 flex gap-3 shrink-0">
-              <Button
-                variant="outline"
-                className="flex-1 h-12 border-white/10 text-zinc-400 hover:text-white hover:bg-white/5 rounded-2xl font-bold uppercase text-xs"
-                onClick={() => setReprogramarModal({ open: false, citaId: null })}
-              >
-                Cancelar
-              </Button>
-              <Button
-                variant="primary"
-                className="flex-1 h-12 bg-amber-500 hover:bg-amber-400 text-black font-black uppercase tracking-wider text-xs rounded-2xl shadow-lg shadow-amber-500/20"
-                onClick={submitReprogramacion}
-                disabled={submittingReprogramar}
-              >
-                {submittingReprogramar ? 'Enviando...' : 'Enviar Solicitud 📅'}
-              </Button>
+              {/* Footer */}
+              <div className="p-6 pt-2 border-t border-white/5 bg-zinc-950 flex gap-3 shrink-0">
+                <Button
+                  variant="outline"
+                  className="flex-1 h-12 border-white/10 text-zinc-400 hover:text-white hover:bg-white/5 rounded-2xl font-bold uppercase text-xs"
+                  onClick={() => {
+                    setReprogramarComprobanteUrl('')
+                    setReprogramarModal({ open: false, citaId: null })
+                  }}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  variant="primary"
+                  className="flex-1 h-12 bg-amber-500 hover:bg-amber-400 text-black font-black uppercase tracking-wider text-xs rounded-2xl shadow-lg shadow-amber-500/20"
+                  onClick={submitReprogramacion}
+                  disabled={submittingReprogramar || (requiereQrExtra && !reprogramarComprobanteUrl)}
+                >
+                  {submittingReprogramar ? 'Enviando...' : 'Enviar Solicitud 📅'}
+                </Button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* Modal de Comprobante de Reserva */}
       {selectedCitaForPass && (
@@ -1420,7 +1544,10 @@ export default function ClientePage() {
           clienteNombre={cardData?.profile?.full_name || 'Cliente VIP'}
           clienteCi={cardData?.cliente?.ci}
           onClose={() => setSelectedCitaForPass(null)}
-          onReprogramar={(citaId) => setReprogramarModal({ open: true, citaId })}
+          onReprogramar={(citaId) => {
+            setReprogramarComprobanteUrl('')
+            setReprogramarModal({ open: true, citaId })
+          }}
           onCancelar={(citaId) => cancelarCita(citaId)}
         />
       )}

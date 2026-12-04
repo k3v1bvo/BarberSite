@@ -147,7 +147,7 @@ export function ManualInteractivo({ userRole }: ManualProps) {
                   </div>
                   <div className="flex gap-3 items-start bg-zinc-950/60 p-3 rounded-xl border border-white/5">
                     <span className="w-6 h-6 rounded-full bg-amber-500 text-black font-black text-xs flex items-center justify-center shrink-0">4</span>
-                    <p className="text-xs text-zinc-300">Elige la forma de pago (Adelanto Bs 20, 100% QR o Pagar en Local) y listo.</p>
+                    <p className="text-xs text-zinc-300">Elige tu pago por QR (Adelanto del 50% o Pago Total 100%) y adjunta tu comprobante.</p>
                   </div>
                 </div>
               </CardContent>
@@ -161,22 +161,22 @@ export function ManualInteractivo({ userRole }: ManualProps) {
                     <CreditCard className="w-6 h-6 text-emerald-400" />
                   </div>
                   <div>
-                    <h3 className="text-base font-black text-white uppercase">2. Formas de Pago & Tolerancia</h3>
-                    <p className="text-[11px] text-emerald-400 font-bold">Reglas de llegada y pagos</p>
+                    <h3 className="text-base font-black text-white uppercase">2. Formas de Pago, Espera & Reprogramación</h3>
+                    <p className="text-[11px] text-emerald-400 font-bold">Reglas oficiales de reserva</p>
                   </div>
                 </div>
                 <div className="space-y-3">
                   <div className="p-3 bg-zinc-950/60 rounded-xl border border-amber-500/20">
-                    <p className="text-xs font-black text-amber-400 uppercase mb-1">💳 Adelanto Bs 20 (QR):</p>
-                    <p className="text-xs text-zinc-300">Cita asegurada. Tienes una tolerancia de <strong>5 min (ni más ni menos)</strong>.</p>
+                    <p className="text-xs font-black text-amber-400 uppercase mb-1">💳 Adelanto 50% (QR):</p>
+                    <p className="text-xs text-zinc-300">Tiempo de espera máximo de <strong>5 minutos</strong>. Toda reprogramación tiene un costo extra de <strong>Bs 5</strong>.</p>
                   </div>
                   <div className="p-3 bg-zinc-950/60 rounded-xl border border-emerald-500/20">
                     <p className="text-xs font-black text-emerald-400 uppercase mb-1">💳 Pago Total 100% (QR):</p>
-                    <p className="text-xs text-zinc-300">Cita 100% asegurada. Tienes una tolerancia completa de <strong>10 min en total</strong>.</p>
+                    <p className="text-xs text-zinc-300">Tiempo de espera ampliado de <strong>10 minutos</strong>. Tu <strong>1ra reprogramación es GRATIS</strong> (a partir de la 2da aplica cargo de Bs 5).</p>
                   </div>
                   <div className="p-3 bg-zinc-950/60 rounded-xl border border-red-500/20">
-                    <p className="text-xs font-black text-red-400 uppercase mb-1">🏬 Pagar en Local (Bs 0 QR):</p>
-                    <p className="text-xs text-zinc-300">Debes llegar <strong>5 minutos antes</strong> de tu cita. Si llegas tarde, el turno pasará a ser atendido por otro cliente.</p>
+                    <p className="text-xs font-black text-red-400 uppercase mb-1">🛡️ Reservas 100% Garantizadas:</p>
+                    <p className="text-xs text-zinc-300">No se permiten reservas sin adelanto ni pago en local sin abono previo por QR.</p>
                   </div>
                 </div>
               </CardContent>
