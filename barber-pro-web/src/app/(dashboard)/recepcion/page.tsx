@@ -7,6 +7,7 @@ import { Scissors, User, CalendarDays } from 'lucide-react'
 import Link from 'next/link'
 import { AsistenciaWidget } from '@/components/ui/AsistenciaWidget'
 import { FiltroAgenda } from '@/components/ui/FiltroAgenda'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 
 export default async function RecepcionPage(props: { searchParams: Promise<{ date?: string, view?: string }> }) {
   const searchParams = await props.searchParams
@@ -148,6 +149,15 @@ export default async function RecepcionPage(props: { searchParams: Promise<{ dat
                           )}
                         </div>
                         <p className="text-sm text-zinc-400 font-medium">{cita.cliente?.telefono && `📞 ${cita.cliente.telefono}`}</p>
+                        {(() => {
+                          const prodsRec = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                          if (prodsRec.length === 0) return null
+                          return (
+                            <p className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 border border-violet-500/30 text-violet-300 text-xs font-bold">
+                              🛍️ Entregar Productos: {formatProductosResumen(prodsRec)}
+                            </p>
+                          )
+                        })()}
                       </div>
                       <div className="text-right">
                         <p className="text-2xl font-black text-amber-500">{formatCurrency(cita.precio)}</p>
