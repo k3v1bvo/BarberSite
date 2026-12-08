@@ -7,6 +7,7 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/Card'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { formatCurrency, getTodayBolivia } from '@/lib/utils'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 import { useRouter } from 'next/navigation'
 import {
   Users,
@@ -115,6 +116,8 @@ interface Cita {
   id: string
   estado: string
   precio: number
+  notas?: string | null
+  productos_adicionales?: any[] | null
   clientes?: { nombre: string }
   barberos?: { full_name: string }
   servicios?: { nombre: string }
@@ -196,6 +199,8 @@ export default function AdminPage() {
           estado,
           precio,
           fecha_hora,
+          notas,
+          productos_adicionales,
           clientes (nombre),
           barberos:profiles!barbero_id (full_name),
           servicios (nombre)
@@ -971,10 +976,13 @@ export default function AdminPage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {citasRecientes.map((cita, idx) => (
+                      {citasRecientes.map((cita, idx) => {
+                        const prodsReserva = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                        return (
                         <tr
                           key={cita.id}
-                          className="border-b border-white/5 hover:bg-white/5 transition-colors duration-200"
+                          onClick={() => router.push(`/agenda/${cita.id}`)}
+                          className="border-b border-white/5 hover:bg-white/5 transition-colors duration-200 cursor-pointer"
                         >
                           <td className="py-4 px-5">
                             <p className="font-bold text-white text-sm">
@@ -983,10 +991,20 @@ export default function AdminPage() {
                             <p className="text-[10px] text-zinc-600 sm:hidden">
                               {cita.servicios?.nombre || '—'} · {cita.barberos?.full_name || '—'}
                             </p>
+                            {prodsReserva.length > 0 && (
+                              <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-bold sm:hidden">
+                                🛍️ {formatProductosResumen(prodsReserva)}
+                              </span>
+                            )}
                           </td>
                           <td className="py-4 px-5 hidden sm:table-cell">
                             <p className="text-sm text-zinc-300">{cita.servicios?.nombre || 'General'}</p>
                             <p className="text-[10px] text-zinc-500">{cita.barberos?.full_name || 'Sin asignar'}</p>
+                            {prodsReserva.length > 0 && (
+                              <span className="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-bold">
+                                🛍️ Entregar: {formatProductosResumen(prodsReserva)}
+                              </span>
+                            )}
                           </td>
                           <td className="py-4 px-5 text-right">
                             <p className="font-black text-amber-500">{formatCurrency(cita.precio)}</p>
@@ -1000,7 +1018,8 @@ export default function AdminPage() {
                             </Badge>
                           </td>
                         </tr>
-                      ))}
+                        )
+                      })}
                       {citasRecientes.length === 0 && (
                         <tr>
                           <td colSpan={4} className="py-16 text-center">

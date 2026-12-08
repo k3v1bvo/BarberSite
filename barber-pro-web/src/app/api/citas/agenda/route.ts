@@ -71,6 +71,7 @@ export async function GET(request: NextRequest) {
         monto_efectivo,
         monto_transferencia,
         barbero_id,
+        productos_adicionales,
         clientes (nombre, telefono, email, ci),
         servicios (nombre, duracion_minutos),
         barberos:profiles!barbero_id (full_name, avatar_url)
@@ -126,7 +127,8 @@ export async function GET(request: NextRequest) {
         barbero_nombre: pickName(cita.barberos, 'Barbero'),
         barbero_avatar_url: barberoData?.avatar_url || undefined,
         notas: cita.notas || undefined,
-        comprobante_url
+        comprobante_url,
+        productos_adicionales: Array.isArray((cita as any).productos_adicionales) ? (cita as any).productos_adicionales : null
       }
     })
 

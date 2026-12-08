@@ -17,6 +17,7 @@ import { CATEGORIAS_SERVICIOS } from '@/types'
 import { ClienteHistorialModal } from '@/components/pos/ClienteHistorialModal'
 import { ClienteSearchModal } from '@/components/pos/ClienteSearchModal'
 import { generateSmartSlots, isTimeSlotAvailable, minutesToTimeString, timeStringToMinutes } from '@/lib/booking/booking-slots'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 
 interface Cliente {
   id: string
@@ -253,7 +254,7 @@ export function CajaPOS() {
         
         const { data: citasPendientesData } = await supabase
           .from('citas')
-          .select('id, cliente_id, barbero_id, servicio_id, estado, fecha_hora, notas, anticipo_monto, clientes(nombre, email, telefono, ci, nivel_fidelidad, total_visitas, total_gastado, codigo_tarjeta), profiles!citas_barbero_id_fkey(full_name), servicios(nombre, precio)')
+          .select('id, cliente_id, barbero_id, servicio_id, estado, fecha_hora, notas, anticipo_monto, productos_adicionales, clientes(nombre, email, telefono, ci, nivel_fidelidad, total_visitas, total_gastado, codigo_tarjeta), profiles!citas_barbero_id_fkey(full_name), servicios(nombre, precio)')
           .in('estado', ['en_proceso', 'pendiente', 'pendiente_pago', 'confirmado'])
           .gte('fecha_hora', inicioDia)
           .lte('fecha_hora', finDia)
@@ -622,8 +623,20 @@ export function CajaPOS() {
           telefono: cita.clientes?.telefono || '',
           ci: cita.clientes?.ci || '',
           servicio_id: cita.servicio_id || '',
-          barbero_id: cita.barbero_id || ''
+          barbero_id: cita.barbero_id || '',
+          anticipo_monto: Number(cita.anticipo_monto || 0),
         }))
+        const prodsPre = extractProductosReserva(cita.productos_adicionales, cita.notas)
+        if (prodsPre.length > 0 && productos.length > 0) {
+          const itemsPre: ProductoCarrito[] = []
+          prodsPre.forEach(pr => {
+            const matchProd = productos.find(p => p.id === (pr.producto_id || pr.id) || p.nombre.toLowerCase() === pr.nombre.toLowerCase())
+            if (matchProd) itemsPre.push({ producto: matchProd, cantidad: pr.cantidad })
+          })
+          setCarrito(itemsPre)
+        } else {
+          setCarrito([])
+        }
         setSearchCliente(cita.clientes?.nombre || 'Cliente')
         setSearchCi(cita.clientes?.ci || '')
         if (cita.cliente_id && cita.clientes) {
@@ -877,7 +890,7 @@ export function CajaPOS() {
       const finDia = `${hoy}T23:59:59-04:00`
       const { data: citasPendientesData } = await supabase
         .from('citas')
-        .select('id, cliente_id, barbero_id, servicio_id, estado, fecha_hora, notas, clientes(nombre, email, telefono, ci, nivel_fidelidad, total_visitas, total_gastado, codigo_tarjeta), profiles!citas_barbero_id_fkey(full_name), servicios(nombre, precio)')
+        .select('id, cliente_id, barbero_id, servicio_id, estado, fecha_hora, notas, anticipo_monto, productos_adicionales, clientes(nombre, email, telefono, ci, nivel_fidelidad, total_visitas, total_gastado, codigo_tarjeta), profiles!citas_barbero_id_fkey(full_name), servicios(nombre, precio)')
         .in('estado', ['en_proceso', 'pendiente', 'pendiente_pago', 'confirmado'])
         .gte('fecha_hora', inicioDia)
         .lte('fecha_hora', finDia)
@@ -1411,6 +1424,17 @@ export function CajaPOS() {
                           barbero_id: cita.barbero_id || '',
                           anticipo_monto: Number(cita.anticipo_monto || 0),
                         }))
+                        const prodsClick = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                        if (prodsClick.length > 0 && productos.length > 0) {
+                          const itemsClick: ProductoCarrito[] = []
+                          prodsClick.forEach(pr => {
+                            const matchProd = productos.find(p => p.id === (pr.producto_id || pr.id) || p.nombre.toLowerCase() === pr.nombre.toLowerCase())
+                            if (matchProd) itemsClick.push({ producto: matchProd, cantidad: pr.cantidad })
+                          })
+                          setCarrito(itemsClick)
+                        } else {
+                          setCarrito([])
+                        }
                         setSearchCliente(cita.clientes?.nombre || 'Cliente')
                         setSearchCi(cita.clientes?.ci || '')
                         if (cita.cliente_id && cita.clientes) {
@@ -1454,6 +1478,15 @@ export function CajaPOS() {
                         {cita.clientes?.telefono && <span>· Cel: {cita.clientes.telefono}</span>}
                       </div>
                       <p className="text-xs text-amber-400 font-semibold truncate mb-1">{cita.servicios?.nombre || 'Servicio Barbería'}</p>
+                      {(() => {
+                        const prodsCard = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                        if (prodsCard.length === 0) return null
+                        return (
+                          <p className="text-[10px] font-bold text-violet-300 bg-violet-500/15 border border-violet-500/30 rounded-md px-2 py-0.5 truncate mb-1">
+                            🛍️ {formatProductosResumen(prodsCard)}
+                          </p>
+                        )
+                      })()}
                       <div className="flex items-center justify-between text-[10px] text-zinc-400 mt-2 pt-1.5 border-t border-zinc-800">
                         <span className="truncate">{cita.profiles?.full_name || 'Barbero'}</span>
                         <span className="font-mono text-zinc-300">
@@ -1502,6 +1535,17 @@ export function CajaPOS() {
                             <span className="text-zinc-500 text-[11px] ml-2">(Frecuente habitual: {statsCliente.barberoFrecuente})</span>
                           )}
                         </p>
+                        {(() => {
+                          const selectedCitaObj = citasPendientes.find(c => c.id === formData.cita_id)
+                          const prodsSel = selectedCitaObj ? extractProductosReserva(selectedCitaObj.productos_adicionales, selectedCitaObj.notas) : []
+                          if (prodsSel.length === 0) return null
+                          return (
+                            <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[11px] font-bold">
+                              <span>🛍️ Productos pedidos en la reserva (entregar):</span>
+                              <span className="text-white">{formatProductosResumen(prodsSel)}</span>
+                            </div>
+                          )
+                        })()}
                       </div>
                     </div>
 

@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 import { Input } from '@/components/ui/Input'
 import { formatCurrency, getTodayBolivia } from '@/lib/utils'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 import { useRouter, useSearchParams } from 'next/navigation'
 import {
   DollarSign, Clock, TrendingUp,
@@ -34,6 +35,7 @@ interface Cita {
   fecha_hora: string
   comprobante_url?: string | null
   notas?: string | null
+  productos_adicionales?: any[] | null
   clientes?: { nombre: string; telefono: string | null }
   servicios?: { nombre: string }
   productos?: { notas: string }[]
@@ -93,7 +95,7 @@ export default function BarberoPage() {
       const fetchCita = async () => {
         const { data: cita } = await supabase
           .from('citas')
-          .select('id, estado, precio, comision_barbero, fecha_hora, notas, clientes(nombre, telefono, ci), servicios(nombre)')
+          .select('id, estado, precio, comision_barbero, fecha_hora, notas, productos_adicionales, clientes(nombre, telefono, ci), servicios(nombre)')
           .eq('id', citaId)
           .single()
           
@@ -123,6 +125,7 @@ export default function BarberoPage() {
             fecha_hora: cita.fecha_hora,
             comprobante_url: extractedUrl,
             notas: cita.notas,
+            productos_adicionales: Array.isArray((cita as any).productos_adicionales) ? (cita as any).productos_adicionales : null,
             clientes: getCliente(),
             servicios: getServicio(),
             productos: []
@@ -197,7 +200,7 @@ export default function BarberoPage() {
       let query = supabase
         .from('citas')
         .select(`
-          id, estado, precio, comision_barbero, fecha_hora, notas,
+          id, estado, precio, comision_barbero, fecha_hora, notas, productos_adicionales,
           clientes(nombre, telefono, ci),
           servicios(nombre)
         `)
@@ -296,6 +299,7 @@ export default function BarberoPage() {
           fecha_hora: cita.fecha_hora,
           comprobante_url: extractedUrl,
           notas: cita.notas,
+          productos_adicionales: Array.isArray((cita as any).productos_adicionales) ? (cita as any).productos_adicionales : null,
           clientes: getCliente(),
           servicios: getServicio(),
           productos: movimientos.filter(m => m.referencia === cita.id).map(m => ({ notas: m.notas }))
@@ -752,11 +756,21 @@ export default function BarberoPage() {
                           {cita.servicios?.nombre && (
                             <span className="flex items-center gap-1 bg-white/5 px-2 py-1 rounded-lg"><Scissors size={12} className="text-amber-400"/> {cita.servicios.nombre}</span>
                           )}
-                          {cita.productos?.map((p, idx) => (
-                            <span key={idx} className="flex items-center gap-1 text-violet-400 bg-violet-500/10 px-2 py-1 rounded-lg">
-                              <Package size={12}/> {p.notas.replace('Venta POS - ', '')}
-                            </span>
-                          ))}
+                          {(() => {
+                            const prodsReserva = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                            if (prodsReserva.length > 0) {
+                              return (
+                                <span className="flex items-center gap-1 text-violet-300 bg-violet-500/15 border border-violet-500/30 px-2 py-1 rounded-lg">
+                                  <Package size={12}/> {formatProductosResumen(prodsReserva)}
+                                </span>
+                              )
+                            }
+                            return cita.productos?.map((p, idx) => (
+                              <span key={idx} className="flex items-center gap-1 text-violet-400 bg-violet-500/10 px-2 py-1 rounded-lg">
+                                <Package size={12}/> {p.notas.replace('Venta POS - ', '')}
+                              </span>
+                            ))
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -1037,9 +1051,39 @@ export default function BarberoPage() {
               <div className="flex justify-between gap-4"><span className="text-zinc-500 font-bold uppercase text-[10px] tracking-widest">Comisión Barbero</span><span className="text-white font-black">{formatCurrency(selectedCita.comision_barbero || 0)}</span></div>
             </div>
 
+            {(() => {
+              const prodsModal = extractProductosReserva(selectedCita.productos_adicionales, selectedCita.notas)
+              if (prodsModal.length === 0) return null
+              return (
+                <div className="p-3.5 bg-violet-500/10 rounded-xl border border-violet-500/35 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-violet-300 font-black uppercase text-[10px] tracking-widest flex items-center gap-1.5">
+                      <Package className="w-3.5 h-3.5 text-violet-400" /> Productos Pedidos (Entregar)
+                    </span>
+                    <span className="text-[10px] font-bold text-violet-200 bg-violet-500/25 px-2 py-0.5 rounded-full">
+                      {prodsModal.reduce((s, p) => s + p.cantidad, 0)} unid.
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {prodsModal.map((p) => (
+                      <div key={p.id} className="flex justify-between items-center text-xs bg-black/40 px-2.5 py-1.5 rounded-lg border border-white/5">
+                        <span className="text-white font-bold">
+                          <span className="text-violet-400 font-black mr-1">{p.cantidad}x</span>
+                          {p.nombre}
+                        </span>
+                        <span className="text-violet-300 font-black">
+                          {p.subtotal > 0 ? formatCurrency(p.subtotal) : 'Incluido'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )
+            })()}
+
             <div className="p-4 bg-zinc-950 rounded-xl border border-white/5 space-y-2">
               <span className="text-zinc-500 font-bold uppercase text-[10px] tracking-widest">Notas del cliente / Reserva</span>
-              <p className="text-zinc-300 text-sm whitespace-pre-wrap">{selectedCita.notas ? selectedCita.notas.replace(/\[Comprobante\]:\s*([^\s\n\r]+)/i, '').replace(/data:image\/[a-zA-Z]+;base64,[^\s\n\r]+/i, '').trim() || 'Sin notas registradas.' : 'Sin notas registradas.'}</p>
+              <p className="text-zinc-300 text-sm whitespace-pre-wrap">{selectedCita.notas ? selectedCita.notas.replace(/\[Comprobante\]:\s*([^\s\n\r]+)/i, '').replace(/\[Productos Reserva\]:\s*[^\n\r]*/gi, '').replace(/data:image\/[a-zA-Z]+;base64,[^\s\n\r]+/i, '').trim() || 'Sin notas registradas.' : 'Sin notas registradas.'}</p>
             </div>
 
             {/* Comprobante de Pago QR (Siempre visible si existe) */}

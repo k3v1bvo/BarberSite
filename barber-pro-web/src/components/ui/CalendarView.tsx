@@ -21,6 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle } from './Card'
 import { Badge } from './Badge'
 import clsx from 'clsx'
 import type { AgendaCita } from '@/lib/agenda/types'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 import { getBarberColorClass } from '@/lib/agenda/barber-colors'
 import type { AgendaView } from '@/lib/agenda/date-range'
 import { formatCurrency } from '@/lib/utils'
@@ -397,11 +398,24 @@ export function CalendarView({
                               ✂️ 2x1
                             </span>
                           )}
-                          {dayCita.notas?.toLowerCase().includes('producto') && (
-                            <span className="px-1 py-0.2 text-[8px] font-black rounded bg-violet-500/20 text-violet-300 border border-violet-500/30">
-                              🛍️ +Prod
-                            </span>
-                          )}
+                          {(() => {
+                            const prodsSemana = extractProductosReserva(dayCita.productos_adicionales, dayCita.notas)
+                            if (prodsSemana.length > 0) {
+                              return (
+                                <span className="px-1 py-0.2 text-[8px] font-black rounded bg-violet-500/20 text-violet-300 border border-violet-500/30 truncate max-w-full">
+                                  🛍️ {formatProductosResumen(prodsSemana)}
+                                </span>
+                              )
+                            }
+                            if (dayCita.notas?.toLowerCase().includes('producto')) {
+                              return (
+                                <span className="px-1 py-0.2 text-[8px] font-black rounded bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                                  🛍️ +Prod
+                                </span>
+                              )
+                            }
+                            return null
+                          })()}
                           {dayCita.estado === 'pendiente_pago' && (
                             <span className="px-1 py-0.2 text-[8px] font-black rounded bg-orange-500/25 text-orange-300 border border-orange-500/40 animate-pulse">
                               ⚠️ Validar
@@ -561,11 +575,24 @@ export function CalendarView({
                               ✂️ Promo 2x1
                             </span>
                           )}
-                          {cita.notas?.toLowerCase().includes('producto') && (
-                            <span className="px-2 py-0.5 text-[10px] font-black rounded-md bg-violet-500/20 text-violet-300 border border-violet-500/30">
-                              🛍️ Incluye Productos
-                            </span>
-                          )}
+                          {(() => {
+                            const prodsDia = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                            if (prodsDia.length > 0) {
+                              return (
+                                <span className="px-2 py-0.5 text-[10px] font-black rounded-md bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                                  🛍️ Entregar: {formatProductosResumen(prodsDia)}
+                                </span>
+                              )
+                            }
+                            if (cita.notas?.toLowerCase().includes('producto')) {
+                              return (
+                                <span className="px-2 py-0.5 text-[10px] font-black rounded-md bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                                  🛍️ Incluye Productos
+                                </span>
+                              )
+                            }
+                            return null
+                          })()}
                           {cita.estado === 'pendiente_pago' && (
                             <span className="px-2 py-0.5 text-[10px] font-black rounded-md bg-orange-500/25 text-orange-300 border border-orange-500/40 animate-pulse">
                               ⚠️ Pendiente Verificación QR

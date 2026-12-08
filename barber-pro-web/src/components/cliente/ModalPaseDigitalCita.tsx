@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/Badge'
 import { formatCurrency, cn, toTitleCase } from '@/lib/utils'
 import { useToast } from '@/components/ui/Toast'
 import { evaluarReglaCita } from '@/lib/citas/politica-reservas'
+import { extractProductosReserva } from '@/lib/citas/productos-reserva'
 
 export interface CitaPaseDigital {
   id: string
@@ -18,6 +19,7 @@ export interface CitaPaseDigital {
   precio: number
   estado: string
   notas?: string | null
+  productos_adicionales?: any[] | null
   anticipo_pagado?: number | null
   anticipo_monto?: number | null
   reprogramacion_estado?: string | null
@@ -130,6 +132,7 @@ export function ModalPaseDigitalCita({
     reprogramacion_estado: cita.reprogramacion_estado,
     tipo_reserva: cita.tipo_reserva
   })
+  const productosReserva = extractProductosReserva(cita.productos_adicionales, cita.notas)
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/85 backdrop-blur-md overflow-y-auto animate-in fade-in duration-200">
@@ -194,6 +197,21 @@ export function ModalPaseDigitalCita({
                   <Clock size={13} className="text-amber-500" />
                   Duración aproximada: <strong className="text-white">{cita.servicios.duracion_minutos} minutos</strong>
                 </p>
+              )}
+              {productosReserva.length > 0 && (
+                <div className="mt-3 p-3 rounded-xl bg-violet-500/10 border border-violet-500/25 space-y-1">
+                  <span className="text-[9px] font-black uppercase tracking-widest text-violet-400 block">
+                    🛍️ Productos Incluidos en tu Reserva
+                  </span>
+                  {productosReserva.map((prod) => (
+                    <div key={prod.id} className="flex justify-between items-center text-xs text-zinc-200">
+                      <span><strong className="text-violet-300">{prod.cantidad}x</strong> {prod.nombre}</span>
+                      {prod.subtotal > 0 && (
+                        <span className="font-bold text-violet-300">{formatCurrency(prod.subtotal)}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 

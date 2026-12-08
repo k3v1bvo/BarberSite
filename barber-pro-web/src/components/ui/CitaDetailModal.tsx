@@ -13,6 +13,7 @@ import { createClient } from '@/lib/supabase/client'
 import { getBoliviaDateTimeStr, getBoliviaDateKey, getBoliviaTimeStr, parseBoliviaDate, BOLIVIA_TZ } from '@/lib/agenda/date-utils'
 import { generateSmartSlots, isTimeSlotAvailable, minutesToTimeString, timeStringToMinutes } from '@/lib/booking/booking-slots'
 import { evaluarReglaCita, parseReprogramacionesInfo } from '@/lib/citas/politica-reservas'
+import { extractProductosReserva } from '@/lib/citas/productos-reserva'
 
 interface CitaDetailModalProps {
   cita: AgendaCita | null
@@ -142,28 +143,26 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
       return
     }
 
+    const fromProp = extractProductosReserva(cita.productos_adicionales, cita.notas)
+    if (fromProp.length > 0) {
+      setProductos(fromProp)
+      return
+    }
+
     const fetchProductos = async () => {
       const supabase = createClient()
-      const { data } = await supabase
-        .from('citas_productos')
-        .select('id, cantidad, precio_unitario, subtotal, productos(nombre)')
-        .eq('cita_id', cita.id)
+      const { data: citaRow } = await supabase
+        .from('citas')
+        .select('productos_adicionales, notas')
+        .eq('id', cita.id)
+        .maybeSingle()
 
-      if (data && data.length > 0) {
-        setProductos(data.map((item: any) => ({
-          id: item.id,
-          nombre: item.productos?.nombre || 'Producto',
-          cantidad: item.cantidad,
-          precio_unitario: item.precio_unitario,
-          subtotal: item.subtotal || (item.cantidad * item.precio_unitario)
-        })))
-      } else {
-        setProductos([])
-      }
+      const parsed = extractProductosReserva(citaRow?.productos_adicionales, citaRow?.notas || cita.notas)
+      setProductos(parsed)
     }
 
     fetchProductos()
-  }, [cita?.id])
+  }, [cita?.id, cita?.productos_adicionales, cita?.notas])
 
   const { success, error } = useToast()
   if (!cita || !mounted) return null
@@ -561,26 +560,33 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
                 )
               )}
 
-              {/* Productos Reservados */}
+              {/* Productos Reservados / Adicionales */}
               {productos.length > 0 && (
-                <div className="p-3 bg-violet-500/10 rounded-xl border border-violet-500/25 space-y-2">
+                <div className="p-3.5 bg-violet-500/10 rounded-xl border border-violet-500/35 space-y-2 shadow-inner">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-widest text-violet-400 font-black flex items-center gap-1.5">
-                      <ShoppingBag className="w-3.5 h-3.5" /> Productos Extra en Reserva
+                    <span className="text-[10px] uppercase tracking-widest text-violet-300 font-black flex items-center gap-1.5">
+                      <ShoppingBag className="w-3.5 h-3.5 text-violet-400" /> Productos Pedidos (Entregar al Cliente)
                     </span>
-                    <span className="text-[10px] text-violet-300 font-bold bg-violet-500/20 px-2 py-0.5 rounded-full">{productos.length} item(s)</span>
+                    <span className="text-[10px] text-violet-200 font-bold bg-violet-500/25 px-2 py-0.5 rounded-full border border-violet-500/30">
+                      {productos.reduce((s, p) => s + p.cantidad, 0)} unid.
+                    </span>
                   </div>
                   <div className="space-y-1.5 pt-0.5">
                     {productos.map(p => (
-                      <div key={p.id} className="flex justify-between items-center text-xs bg-black/40 px-2.5 py-1.5 rounded-lg border border-white/5">
-                        <span className="text-zinc-200 font-medium">
+                      <div key={p.id} className="flex justify-between items-center text-xs bg-black/50 px-3 py-2 rounded-lg border border-violet-500/20">
+                        <span className="text-white font-bold">
                           <span className="font-black text-violet-400 mr-1.5">{p.cantidad}x</span>
                           {p.nombre}
                         </span>
-                        <span className="font-black text-violet-300">{formatCurrency(p.subtotal)}</span>
+                        <span className="font-black text-violet-300">
+                          {p.subtotal > 0 ? formatCurrency(p.subtotal) : 'Incluido'}
+                        </span>
                       </div>
                     ))}
                   </div>
+                  <p className="text-[10px] text-violet-300/80 font-medium pt-0.5">
+                    📦 Tener listo este pedido para entregar al cliente al momento de su cita.
+                  </p>
                 </div>
               )}
 
@@ -590,6 +596,7 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
                   .replace(/\[Comprobante\]:\s*([^\s\n\r]+)/gi, '')
                   .replace(/\[ComprobanteReprog\]:\s*([^\s\n\r]+)/gi, '')
                   .replace(/\[ReprogSolicitadaCosto\]:\s*[^\n\r]*/gi, '')
+                  .replace(/\[Productos Reserva\]:\s*[^\n\r]*/gi, '')
                   .replace(/data:image\/[a-zA-Z]+;base64,[^\s\n\r]+/gi, '')
                   .trim()
 

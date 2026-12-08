@@ -20,6 +20,15 @@ export interface AgendaCita {
   barbero_avatar_url?: string
   notas?: string
   comprobante_url?: string
+  productos_adicionales?: Array<{
+    id?: string
+    producto_id?: string
+    nombre: string
+    cantidad: number
+    precio?: number
+    precio_unitario?: number
+    subtotal?: number
+  }> | null
 }
 
 export interface AgendaResponse {

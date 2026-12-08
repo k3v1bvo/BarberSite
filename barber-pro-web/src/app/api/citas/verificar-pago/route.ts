@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { createAdminSupabaseClient, getNotificationDbClient } from '@/lib/supabase/admin'
 import { dispatchNotification } from '@/lib/notifications/dispatch'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 
 export async function POST(request: Request) {
   try {
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     // Obtener la cita con notas, fecha de creación y comprobante
     const { data: cita, error: citaError } = await serverDb
       .from('citas')
-      .select('id, barbero_id, cliente_id, estado, anticipo_monto, fecha_hora, created_at, notas, clientes(nombre, ci, email), servicios(nombre)')
+      .select('id, barbero_id, cliente_id, estado, anticipo_monto, fecha_hora, created_at, notas, productos_adicionales, clientes(nombre, ci, email), servicios(nombre)')
       .eq('id', citaId)
       .single()
 
@@ -118,6 +119,11 @@ export async function POST(request: Request) {
 
     const cliente = cita.clientes as { nombre?: string; ci?: string; email?: string } | null
     const servicio = cita.servicios as { nombre?: string } | null
+    const prodsVerif = extractProductosReserva((cita as any).productos_adicionales, cita.notas)
+    const prodResumenVerif = formatProductosResumen(prodsVerif)
+    const servicioConProductos = prodResumenVerif
+      ? `${servicio?.nombre || 'Cita'} + 🛍️ Productos: ${prodResumenVerif}`
+      : servicio?.nombre
     const fh = new Date(cita.fecha_hora)
     const fechaCitaStr = fh.toLocaleDateString('es-BO', { timeZone: 'America/La_Paz' })
     const horaCitaStr = fh.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -154,7 +160,7 @@ export async function POST(request: Request) {
 
           const clienteCi = cliente?.ci && cliente.ci !== '0' && cliente.ci !== '0000000' ? cliente.ci : '—'
           const clienteNom = cliente?.nombre || 'Cliente'
-          const servNom = servicio?.nombre || 'Servicio'
+          const servNom = servicioConProductos || 'Servicio'
 
           const glosaAnticipo = `Anticipo QR por reserva #${citaId.slice(0, 6)} (${servNom} con ${barberoNombre} para el ${fechaCitaStr} a las ${horaCitaStr}) [Reservado el ${fechaReservaBolivia} a las ${horaReservaBolivia}]`
 
@@ -204,7 +210,7 @@ export async function POST(request: Request) {
         barberoNombre,
         clienteNombre: cliente?.nombre,
         clienteEmail: cliente?.email ?? undefined,
-        servicioNombre: servicio?.nombre,
+        servicioNombre: servicioConProductos,
         monto: cita.anticipo_monto,
         fecha: fechaCitaStr,
         hora: horaCitaStr,

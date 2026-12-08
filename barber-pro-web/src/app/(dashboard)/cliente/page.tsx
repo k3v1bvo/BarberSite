@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import { useToast } from '@/components/ui/Toast'
 import { DEFAULT_POLITICA_ANTICIPOS, evaluarReglaCita, normalizePoliticaAnticipos, type PoliticaAnticiposConfig } from '@/lib/citas/politica-reservas'
+import { extractProductosReserva, formatProductosResumen } from '@/lib/citas/productos-reserva'
 
 interface CardData {
   profile: { full_name: string; email: string; phone: string | null }
@@ -47,6 +48,7 @@ interface CardData {
 
 interface Cita {
   id: string; estado: string; precio: number; anticipo_monto?: number | null; fecha_hora: string; notas: string | null
+  productos_adicionales?: any[] | null
   reprogramacion_estado?: string | null; fecha_hora_solicitada?: string | null
   servicios?: { nombre: string; descripcion: string | null }
   barberos?: { full_name: string }
@@ -1067,6 +1069,15 @@ export default function ClientePage() {
                             <p className="text-amber-500/80 text-[10px] font-black uppercase tracking-widest mt-1">
                               Con: {(cita as any).profiles?.full_name || 'Barbero'}
                             </p>
+                            {(() => {
+                              const prodsCli = extractProductosReserva(cita.productos_adicionales, cita.notas)
+                              if (prodsCli.length === 0) return null
+                              return (
+                                <p className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-500/30 text-violet-300 text-[10px] font-bold">
+                                  🛍️ Productos: {formatProductosResumen(prodsCli)}
+                                </p>
+                              )
+                            })()}
                           </div>
                         </div>
                         <div className="text-right shrink-0">

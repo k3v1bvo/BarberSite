@@ -1315,6 +1315,24 @@ function ReservarContent() {
 
       const barbero = barberos.find((b) => b.id === formData.barbero_id)
 
+      const productosPayload = carrito.map(item => ({
+        id: item.producto.id,
+        producto_id: item.producto.id,
+        nombre: item.producto.nombre,
+        cantidad: item.cantidad,
+        precio: item.producto.precio_venta,
+        precio_unitario: item.producto.precio_venta,
+        subtotal: item.producto.precio_venta * item.cantidad,
+      }))
+
+      if (productosPayload.length > 0) {
+        const prodListStr = productosPayload
+          .map(i => `${i.cantidad}x ${i.nombre} (Bs ${i.subtotal})`)
+          .join(', ')
+        const prodNota = `[Productos Reserva]: ${prodListStr}`
+        notasFinales = notasFinales ? `${notasFinales}\n${prodNota}` : prodNota
+      }
+
       const insertPayload: any = {
         cliente_id: clienteId,
         barbero_id: formData.barbero_id,
@@ -1325,6 +1343,7 @@ function ReservarContent() {
         estado: (esGratis || tipoReservaEfectivo === 'sin_adelanto') ? 'confirmado' : 'pendiente_pago',
         notas: formData.comprobante_url ? `${notasFinales}\n[Comprobante]: ${formData.comprobante_url}` : notasFinales,
         anticipo_monto: anticipoCalculado,
+        productos_adicionales: productosPayload,
       }
       if (formData.comprobante_url) {
         insertPayload.comprobante_url = formData.comprobante_url
@@ -1346,18 +1365,10 @@ function ReservarContent() {
 
       if (citaError || !citaNueva) throw new Error(citaError?.message || 'Error al crear la cita')
 
-      if (carrito.length > 0) {
-        const { error: prodError } = await supabase.from('citas_productos').insert(
-          carrito.map(item => ({
-            cita_id: citaNueva.id,
-            producto_id: item.producto.id,
-            cantidad: item.cantidad,
-            precio_unitario: item.producto.precio_venta,
-            subtotal: item.producto.precio_venta * item.cantidad
-          }))
-        )
-        if (prodError) console.error('Error insertando productos de la cita', prodError)
-      }
+      const productosResumenNotif = productosPayload.map(i => `${i.cantidad}x ${i.nombre}`).join(', ')
+      const servicioNotifTexto = productosPayload.length > 0
+        ? `${servicio?.nombre || 'Cita'} + 🛍️ Productos: ${productosResumenNotif}`
+        : (servicio?.nombre || 'Solo Productos')
 
       const isSinAdelanto = tipoReserva === 'sin_adelanto'
       try {
@@ -1374,7 +1385,7 @@ function ReservarContent() {
               barberoEmail: barbero?.email,
               clienteNombre: formData.nombre,
               clienteEmail: formData.email,
-              servicioNombre: servicio?.nombre || 'Solo Productos',
+              servicioNombre: servicioNotifTexto,
               fecha: formData.fecha,
               hora: formData.hora,
               monto: isSinAdelanto ? precioFinalTotal : anticipoCalculado,
@@ -1503,6 +1514,7 @@ function ReservarContent() {
         tipo_reserva: tipoReservaEfectivo,
         tolerancia_minutos: toleranciaMinutosSubmit,
         costo_reprogramacion_bs: costoReprogSubmit,
+        productos: productosPayload,
         servicios: servicio ? { nombre: servicio.nombre, duracion_minutos: servicio.duracion_minutos, precio: servicio.precio } : null,
         profiles: barbero ? { full_name: barbero.full_name, phone: barbero.phone } : null,
       })
@@ -1718,6 +1730,20 @@ function ReservarContent() {
                     <span>✂️</span> {servicioNombre}
                   </p>
                 </div>
+
+                {createdCita?.productos && createdCita.productos.length > 0 && (
+                  <div className="p-2.5 rounded-xl bg-violet-500/10 border border-violet-500/25 space-y-1">
+                    <span className="text-[9px] font-black uppercase tracking-widest text-violet-400 block">
+                      🛍️ Productos Incluidos
+                    </span>
+                    {createdCita.productos.map((p: any, idx: number) => (
+                      <div key={idx} className="flex justify-between items-center text-[11px] text-zinc-200">
+                        <span><strong className="text-violet-300">{p.cantidad}x</strong> {p.nombre}</span>
+                        <span className="font-bold text-violet-300">{formatCurrency(p.subtotal)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
                   <div>
