@@ -1,6 +1,10 @@
 import { createServerSupabaseClient, createServerAdminClient } from '@/lib/supabase/server'
 import { NextRequest, NextResponse } from 'next/server'
 import { getTodayBolivia } from '@/lib/utils'
+import {
+  getBoliviaDateKeyFromTimestamp,
+  getBoliviaDayIsoRange,
+} from '@/lib/citas/lealtad-visitas'
 
 // GET /api/transactions — listar (filtro por libro, fecha, sanción, etc.)
 export async function GET(request: NextRequest) {
@@ -719,9 +723,10 @@ export async function DELETE(request: NextRequest) {
           .single()
 
         if (clData) {
-          const fechaCitaStr = (citaRow.fecha_hora || '').split('T')[0]
+          const fechaCitaStr = getBoliviaDateKeyFromTimestamp(citaRow.fecha_hora)
           let otrasMismoDia = 0
           if (fechaCitaStr) {
+            const { startIso, endIso } = getBoliviaDayIsoRange(fechaCitaStr)
             const { count } = await adminSupabase
               .from('citas')
               .select('id', { count: 'exact', head: true })
@@ -729,8 +734,8 @@ export async function DELETE(request: NextRequest) {
               .eq('estado', 'completado')
               .not('servicio_id', 'is', null)
               .neq('id', citaIdToCancel)
-              .gte('fecha_hora', `${fechaCitaStr}T00:00:00-04:00`)
-              .lte('fecha_hora', `${fechaCitaStr}T23:59:59-04:00`)
+              .gte('fecha_hora', startIso)
+              .lte('fecha_hora', endIso)
             otrasMismoDia = count || 0
           }
 
