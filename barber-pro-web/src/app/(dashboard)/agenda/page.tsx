@@ -60,7 +60,7 @@ export default function AgendaGeneralPage() {
         const { data: cita } = await supabase
           .from('citas')
           .select(`
-            id, fecha_hora, duracion_real_minutos, estado, anticipo_monto, precio, notas,
+            id, fecha_hora, duracion_real_minutos, estado, anticipo_monto, precio, notas, productos_adicionales, metodo_pago, monto_efectivo, monto_transferencia,
             clientes (nombre),
             servicios (nombre),
             barberos:profiles!barbero_id (id, full_name)
@@ -84,6 +84,11 @@ export default function AgendaGeneralPage() {
             estado: cita.estado as any,
             anticipo_monto: cita.anticipo_monto,
             precio: cita.precio,
+            notas: cita.notas || undefined,
+            productos_adicionales: (cita as any).productos_adicionales || undefined,
+            metodo_pago: (cita as any).metodo_pago || undefined,
+            monto_efectivo: (cita as any).monto_efectivo ?? undefined,
+            monto_transferencia: (cita as any).monto_transferencia ?? undefined,
             cliente_nombre: cliente?.nombre || 'Desconocido',
             servicio_nombre: servicio?.nombre || 'Desconocido',
             barbero_id: barbero?.id || '',

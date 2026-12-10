@@ -171,6 +171,24 @@ export function CalendarView({
           </span>
         )}
       </div>
+      {(() => {
+        const prodsMes = extractProductosReserva(cita.productos_adicionales, cita.notas)
+        if (prodsMes.length > 0) {
+          return (
+            <div className="truncate text-[9px] px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 font-black border border-violet-500/30">
+              🛍️ {formatProductosResumen(prodsMes)}
+            </div>
+          )
+        }
+        if (cita.notas?.toLowerCase().includes('producto')) {
+          return (
+            <div className="truncate text-[9px] px-1 py-0.2 rounded bg-violet-500/20 text-violet-300 font-black border border-violet-500/30">
+              🛍️ +Producto
+            </div>
+          )
+        }
+        return null
+      })()}
       {!compact && mode === 'general' && (
         <div className="flex items-center gap-1.5 truncate opacity-90 text-[10px] bg-black/40 px-1.5 py-0.5 rounded mt-1 border border-white/10">
           {cita.barbero_avatar_url ? (

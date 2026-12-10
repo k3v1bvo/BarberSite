@@ -4,6 +4,11 @@ import { dispatchNotification, dispatchCitaReprogramada } from '@/lib/notificati
 import { calcularNivelFidelidad } from '@/lib/lealtad/calcular-nivel'
 import { calcularComisionBarbero } from '@/lib/comisiones/calcular'
 import { getBoliviaDateString } from '@/lib/asistencia/helpers'
+import {
+  debeSumarVisitaLealtad,
+  getBoliviaDateKeyFromTimestamp,
+  yaTieneVisitaRegistradaEnDia,
+} from '@/lib/citas/lealtad-visitas'
 import { NextRequest, NextResponse } from 'next/server'
 import crypto from 'crypto'
 
@@ -390,11 +395,40 @@ export async function POST(request: NextRequest) {
       }
       citaFechaHoraFinal = insertData.fecha_hora
 
+      let priorAdvanceTx: { id: string; libro: string; fecha: string } | null = null
+      if (cita_id && anticipoQr > 0) {
+        const { data: advTx } = await adminSupabase
+          .from('transactions')
+          .select('id, libro, fecha')
+          .eq('cita_id', cita_id)
+          .in('libro', ['BANCO', 'CAJA_CHICA'])
+          .eq('subcategoria', 'ANTICIPO_RESERVA')
+          .limit(1)
+          .maybeSingle()
+        if (advTx) {
+          priorAdvanceTx = advTx
+        } else {
+          const { data: bTx } = await adminSupabase
+            .from('transactions')
+            .select('id, libro, fecha')
+            .eq('cita_id', cita_id)
+            .eq('libro', 'BANCO')
+            .limit(1)
+            .maybeSingle()
+          if (bTx) priorAdvanceTx = bTx
+        }
+      }
+      const anticipoEsEfectivo = priorAdvanceTx?.libro === 'CAJA_CHICA'
+
       if (estado === 'completado') {
         insertData.updated_at = ahora.toISOString()
-        const efVal = metodo_pago === 'mixto' ? Number(monto_efectivo || 0) : (metodo_pago === 'efectivo' ? totalRealACobrar : 0)
-        const qrVal = (metodo_pago === 'mixto' ? Number(monto_qr || 0) : (metodo_pago === 'qr' || metodo_pago === 'tarjeta' ? totalRealACobrar : 0)) + anticipoQr
-        const realMetodoCita = (anticipoQr > 0 && efVal > 0) || metodo_pago === 'mixto' ? 'mixto' : (metodo_pago || 'efectivo')
+        const efBase = metodo_pago === 'mixto' ? Number(monto_efectivo || 0) : (metodo_pago === 'efectivo' ? totalRealACobrar : 0)
+        const qrBase = metodo_pago === 'mixto' ? Number(monto_qr || 0) : (metodo_pago === 'qr' || metodo_pago === 'tarjeta' ? totalRealACobrar : 0)
+        const efVal = efBase + (anticipoEsEfectivo ? anticipoQr : 0)
+        const qrVal = qrBase + (anticipoEsEfectivo ? 0 : anticipoQr)
+        const realMetodoCita = (efVal > 0 && qrVal > 0) || metodo_pago === 'mixto'
+          ? 'mixto'
+          : (qrVal > 0 ? (['qr', 'tarjeta'].includes(metodo_pago) ? metodo_pago : 'qr') : (metodo_pago || 'efectivo'))
 
         insertData.metodo_pago = realMetodoCita
         insertData.monto_efectivo = efVal
@@ -427,7 +461,7 @@ export async function POST(request: NextRequest) {
           .from('citas')
           .update(insertData)
           .eq('id', cita_id)
-          .select('id')
+          .select('id, fecha_hora')
           .single()
         citaNueva = res.data
         citaError = res.error
@@ -435,7 +469,7 @@ export async function POST(request: NextRequest) {
         const res = await supabase
           .from('citas')
           .insert(insertData)
-          .select('id')
+          .select('id, fecha_hora')
           .single()
         citaNueva = res.data
         citaError = res.error
@@ -461,6 +495,9 @@ export async function POST(request: NextRequest) {
       if (citaError) throw citaError
       if (!citaNueva) throw new Error('Error guardando cita')
       citaId = citaNueva.id
+      if ((citaNueva as any).fecha_hora) {
+        citaFechaHoraFinal = (citaNueva as any).fecha_hora
+      }
     } else if (productosCarrito.length > 0 && !servicio_id && estado === 'completado' && finalBarberoId) {
       // Venta directa de productos POS atendida por un barbero / especialista
       const efValProd = metodo_pago === 'mixto' ? Number(monto_efectivo || 0) : (metodo_pago === 'efectivo' ? totalProductosNeto : 0)
@@ -732,34 +769,30 @@ export async function POST(request: NextRequest) {
         const totalProductosCliente = productosCarrito
           .reduce((sum, p) => sum + (p.precio * p.cantidad), 0)
 
-        const { data: cData } = await supabase.from('clientes').select('total_visitas, total_gastado').eq('id', finalClienteId).single()
+        const { data: cData } = await supabase.from('clientes').select('total_visitas, total_gastado, ultima_visita').eq('id', finalClienteId).single()
         if (cData) {
-          // REGLA DE NEGOCIO: Si el cliente se hace varios servicios el MISMO DÍA (ej. combo y perfilado),
-          // en el conteo de servicios hechos solo marca UNO por día.
-          // Que sí se vean todos los servicios en el historial y contabilidad, pero en el contador solo suma 1 por día.
-          const fechaCitaStr = (reserva_fecha || '').trim() || getBoliviaDateString()
-          let yaTieneServicioHoy = false
+          // REGLA DE NEGOCIO: Si el cliente se hace varios servicios el MISMO DÍA (hora Bolivia),
+          // en el conteo de visitas solo marca UNO por día. Las recompensas siguen premiando por visitas/servicios.
+          const fechaCitaStr = (reserva_fecha || '').trim()
+            ? getBoliviaDateKeyFromTimestamp(reserva_fecha)
+            : getBoliviaDateKeyFromTimestamp(citaFechaHoraFinal)
 
-          if (servicio_id) {
-            const { data: citasMismoDia } = await adminSupabase
-              .from('citas')
-              .select('id')
-              .eq('cliente_id', finalClienteId)
-              .eq('estado', 'completado')
-              .not('servicio_id', 'is', null)
-              .gte('fecha_hora', `${fechaCitaStr}T00:00:00-04:00`)
-              .lte('fecha_hora', `${fechaCitaStr}T23:59:59-04:00`)
+          const yaTieneServicioHoy = Boolean(servicio_id) && await yaTieneVisitaRegistradaEnDia(adminSupabase, {
+            clienteId: finalClienteId,
+            fechaBoliviaStr: fechaCitaStr,
+            excludeCitaId: citaId,
+            ultimaVisita: (cData as any).ultima_visita ?? null,
+          })
 
-            const otrasCitas = (citasMismoDia || []).filter(c => c.id !== citaId)
-            if (otrasCitas.length > 0) {
-              yaTieneServicioHoy = true
-            }
-          }
-
-          const debeSumarVisita = Boolean(servicio_id) && !yaTieneServicioHoy
+          const debeSumarVisita = debeSumarVisitaLealtad({
+            tieneServicio: Boolean(servicio_id),
+            yaAtendidoEseDia: yaTieneServicioHoy,
+          })
           const nuevoTotalVisitas = (cData.total_visitas || 0) + (debeSumarVisita ? 1 : 0)
           const nuevoNivel = await calcularNivelFidelidad(supabase, nuevoTotalVisitas)
-          
+          const ultimaActual = String((cData as any).ultima_visita || '').slice(0, 10)
+          const debeActualizarUltimaVisita = Boolean(fechaCitaStr) && (!ultimaActual || fechaCitaStr >= ultimaActual)
+
           // Usar el precio NETO (después de descuentos) para el total gastado del cliente
           const totalProductosNetoCliente = Math.max(0, totalProductosCliente - descuentoProductos)
           const descuentoServicios = Math.max(0, descuentoTotal - descuentoProductos)
@@ -769,7 +802,7 @@ export async function POST(request: NextRequest) {
               total_visitas: nuevoTotalVisitas,
               total_gastado: (cData.total_gastado || 0) + gastoRealCliente,
               nivel_fidelidad: nuevoNivel,
-              ultima_visita: fechaCitaStr
+              ...(debeActualizarUltimaVisita ? { ultima_visita: fechaCitaStr } : {})
             })
             .eq('id', finalClienteId)
         }
@@ -780,32 +813,49 @@ export async function POST(request: NextRequest) {
         const { data: barberoProfile } = await supabase.from('profiles').select('full_name').eq('id', finalBarberoId).single()
         const barberoNombre = barberoProfile?.full_name || 'Desconocido'
 
-        // --- Calcular montos reales considerando anticipo (QR) ---
+        // --- Calcular montos reales considerando anticipo (QR o Efectivo) ---
         const descuentoServicios = Math.max(0, descuentoTotal - descuentoProductos)
         const precioNetoServicio = Math.max(0, precioBase - descuentoServicios)
         const restoPagar = Math.max(0, precioNetoServicio - anticipoQr)
         const metodoResto = metodo_pago || 'efectivo'
         const totalItemsVal = productosCarrito.reduce((acc, p) => acc + (p.precio * p.cantidad), 0)
 
-        // Verificar si el anticipo ya fue registrado previamente en el Libro de BANCO (en la reserva)
-        let anticipoEnBanco = false
-        let fechaAnticipoBanco = ''
+        // Verificar si el anticipo ya fue registrado previamente en BANCO (QR) o CAJA_CHICA (Efectivo)
+        let anticipoYaRegistrado = false
+        let anticipoLibro: 'BANCO' | 'CAJA_CHICA' | null = null
+        let fechaAnticipoRegistrado = ''
         if (citaId && anticipoQr > 0) {
-          const { data: bTx } = await adminSupabase
+          const { data: txAdv } = await adminSupabase
             .from('transactions')
-            .select('id, fecha')
+            .select('id, libro, fecha')
             .eq('cita_id', citaId)
-            .eq('libro', 'BANCO')
+            .in('libro', ['BANCO', 'CAJA_CHICA'])
+            .eq('subcategoria', 'ANTICIPO_RESERVA')
+            .limit(1)
             .maybeSingle()
-          if (bTx) {
-            anticipoEnBanco = true
-            fechaAnticipoBanco = bTx.fecha
+          if (txAdv) {
+            anticipoYaRegistrado = true
+            anticipoLibro = txAdv.libro as 'BANCO' | 'CAJA_CHICA'
+            fechaAnticipoRegistrado = txAdv.fecha || ''
+          } else {
+            const { data: bTx } = await adminSupabase
+              .from('transactions')
+              .select('id, fecha')
+              .eq('cita_id', citaId)
+              .eq('libro', 'BANCO')
+              .limit(1)
+              .maybeSingle()
+            if (bTx) {
+              anticipoYaRegistrado = true
+              anticipoLibro = 'BANCO'
+              fechaAnticipoRegistrado = bTx.fecha || ''
+            }
           }
         }
 
         let realEfectivo = 0
-        // Si el anticipo ya entró a BANCO en la fecha de reserva, hoy solo ingresa al banco lo cobrado en caja
-        let realQr = anticipoEnBanco ? 0 : anticipoQr
+        // Si el anticipo ya entró en BANCO o CAJA_CHICA en la fecha de reserva, hoy solo ingresa lo cobrado en caja
+        let realQr = anticipoYaRegistrado ? 0 : anticipoQr
         let realMetodo = metodoResto
 
         if (metodoResto === 'efectivo') {
@@ -824,10 +874,10 @@ export async function POST(request: NextRequest) {
           }
         }
 
-        // Si hubo anticipo QR + efectivo en caja (o cobro mixto)
-        if (anticipoQr > 0 && realEfectivo > 0 && !anticipoEnBanco) {
+        // Si hubo anticipo previo no registrado en libros + cobro en caja
+        if (anticipoQr > 0 && realEfectivo > 0 && !anticipoYaRegistrado) {
           realMetodo = 'mixto'
-        } else if (anticipoQr > 0 && realEfectivo === 0 && metodoResto !== 'mixto' && !anticipoEnBanco) {
+        } else if (anticipoQr > 0 && realEfectivo === 0 && metodoResto !== 'mixto' && !anticipoYaRegistrado) {
           realMetodo = 'qr'
         }
 
@@ -841,11 +891,15 @@ export async function POST(request: NextRequest) {
 
         const notasParts: string[] = []
         if (anticipoQr > 0) {
-          notasParts.push(
-            anticipoEnBanco
-              ? `Anticipo QR: Bs ${anticipoQr} (registrado en Banco el ${fechaAnticipoBanco || 'día de reserva'})`
-              : `Anticipo QR: Bs ${anticipoQr}`
-          )
+          if (anticipoYaRegistrado) {
+            notasParts.push(
+              anticipoLibro === 'CAJA_CHICA'
+                ? `Anticipo Efectivo: Bs ${anticipoQr} (registrado en Caja Chica el ${fechaAnticipoRegistrado || 'día de reserva'})`
+                : `Anticipo QR: Bs ${anticipoQr} (registrado en Banco el ${fechaAnticipoRegistrado || 'día de reserva'})`
+            )
+          } else {
+            notasParts.push(`Anticipo QR: Bs ${anticipoQr}`)
+          }
         }
         if (realMetodo === 'mixto') {
           notasParts.push(`Efectivo: Bs ${realEfectivo} | QR: Bs ${realQr}`)

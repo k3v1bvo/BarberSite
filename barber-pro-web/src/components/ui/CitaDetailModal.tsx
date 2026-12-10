@@ -521,7 +521,13 @@ export function CitaDetailModal({ cita, onClose, showBarbero = true, onUpdate }:
                   <div className="p-3 bg-amber-500/5 rounded-xl border border-amber-500/20 space-y-2">
                     <div className="flex justify-between items-center text-xs">
                       <span className="text-zinc-400 font-bold uppercase tracking-widest">
-                        {cita.anticipo_monto >= cita.precio ? 'Pago Total por QR' : 'Anticipo por QR'}
+                        {(() => {
+                          const esEf = /\[Anticipo Efectivo/i.test(cita.notas || '')
+                          if (cita.anticipo_monto >= cita.precio) {
+                            return esEf ? 'Pago Total en Efectivo' : 'Pago Total por QR'
+                          }
+                          return esEf ? 'Anticipo en Efectivo' : 'Anticipo por QR'
+                        })()}
                       </span>
                       <span className="text-amber-400 font-black">{formatCurrency(cita.anticipo_monto)}</span>
                     </div>

@@ -80,8 +80,8 @@ export async function GET(request: NextRequest) {
     const { data: citasHoy } = await supabase
       .from('citas')
       .select('id, cliente_id, fecha_hora, notas, descuento, clientes(nombre, telefono, email)')
-      .gte('fecha_hora', `${hoyStr}T00:00:00`)
-      .lte('fecha_hora', `${hoyStr}T23:59:59`)
+      .gte('fecha_hora', `${hoyStr}T00:00:00-04:00`)
+      .lte('fecha_hora', `${hoyStr}T23:59:59.999-04:00`)
       .or('notas.ilike.%2x1%,notas.ilike.%2×1%')
 
     if (citasHoy && citasHoy.length > 0) {
@@ -104,20 +104,27 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // 3.b ¿Ya tiene un servicio completado hoy este cliente? (Regla: 1 servicio contado por día)
+    // 3.b ¿Ya tiene un servicio completado hoy este cliente? (Regla: máximo 1 visita contada por día Bolivia)
     let yaTieneServicioHoy = false
     if (resolvedClienteId) {
-      const { data: servsHoy } = await supabase
-        .from('citas')
-        .select('id')
-        .eq('cliente_id', resolvedClienteId)
-        .eq('estado', 'completado')
-        .not('servicio_id', 'is', null)
-        .gte('fecha_hora', `${hoyStr}T00:00:00-04:00`)
-        .lte('fecha_hora', `${hoyStr}T23:59:59-04:00`)
-        .limit(1)
+      const [{ data: servsHoy }, { data: cliUlt }] = await Promise.all([
+        supabase
+          .from('citas')
+          .select('id')
+          .eq('cliente_id', resolvedClienteId)
+          .eq('estado', 'completado')
+          .not('servicio_id', 'is', null)
+          .gte('fecha_hora', `${hoyStr}T00:00:00-04:00`)
+          .lte('fecha_hora', `${hoyStr}T23:59:59.999-04:00`)
+          .limit(1),
+        supabase
+          .from('clientes')
+          .select('ultima_visita')
+          .eq('id', resolvedClienteId)
+          .maybeSingle()
+      ])
 
-      if (servsHoy && servsHoy.length > 0) {
+      if ((servsHoy && servsHoy.length > 0) || (cliUlt?.ultima_visita && String(cliUlt.ultima_visita).slice(0, 10) === hoyStr)) {
         yaTieneServicioHoy = true
       }
     }

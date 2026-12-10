@@ -134,11 +134,16 @@ export async function GET(request: NextRequest) {
               const anticipoQr = Number(c.anticipo_monto || 0)
               const mpRaw = String(c.metodo_pago || 'efectivo').toLowerCase()
 
-              // Verificar si el anticipo ya figura en BANCO
-              const tieneAnticipoEnBanco = finalData.some((t: any) => t.libro === 'BANCO' && (t.cita_id === cIdStr || (t.glosa && t.glosa.includes(cIdShort))))
+              // Verificar si el anticipo ya figura en BANCO (QR) o CAJA_CHICA (Efectivo)
+              const txAnticipoPrevio = finalData.find((t: any) =>
+                (t.libro === 'BANCO' || t.libro === 'CAJA_CHICA') &&
+                t.subcategoria === 'ANTICIPO_RESERVA' &&
+                (t.cita_id === cIdStr || (t.glosa && t.glosa.includes(cIdShort)))
+              ) || finalData.find((t: any) => t.libro === 'BANCO' && (t.cita_id === cIdStr || (t.glosa && t.glosa.includes(cIdShort))))
+              const tieneAnticipoEnLibro = Boolean(txAnticipoPrevio)
 
               let realEf = 0
-              let realQr = tieneAnticipoEnBanco ? 0 : anticipoQr
+              let realQr = tieneAnticipoEnLibro ? 0 : anticipoQr
               let realMetodo = mpRaw
 
               const resto = Math.max(0, precioCita - anticipoQr)
@@ -151,23 +156,23 @@ export async function GET(request: NextRequest) {
                 const cQr = Number((c as any).monto_transferencia || (c as any).monto_tarjeta)
                 if (cEf > 0 || cQr > 0) {
                   realEf = cEf
-                  realQr = cQr + anticipoQr
+                  realQr = tieneAnticipoEnLibro ? cQr : (cQr + anticipoQr)
                 } else {
                   const efMatch = String(c.notas || '').match(/Efectivo:\s*Bs\s*([0-9.]+)/i)
                   const qrMatch = String(c.notas || '').match(/QR:\s*Bs\s*([0-9.]+)/i)
                   if (efMatch || qrMatch) {
                     realEf = efMatch ? parseFloat(efMatch[1]) : 0
-                    realQr = (qrMatch ? parseFloat(qrMatch[1]) : 0) + anticipoQr
+                    realQr = (qrMatch ? parseFloat(qrMatch[1]) : 0) + (tieneAnticipoEnLibro ? 0 : anticipoQr)
                   } else {
                     realEf = Math.floor(resto / 2)
-                    realQr = (resto - Math.floor(resto / 2)) + anticipoQr
+                    realQr = (resto - Math.floor(resto / 2)) + (tieneAnticipoEnLibro ? 0 : anticipoQr)
                   }
                 }
               }
 
-              if (anticipoQr > 0 && realEf > 0) {
+              if (anticipoQr > 0 && realEf > 0 && !tieneAnticipoEnLibro) {
                 realMetodo = 'mixto'
-              } else if (anticipoQr > 0 && realEf === 0) {
+              } else if (anticipoQr > 0 && realEf === 0 && !tieneAnticipoEnLibro) {
                 realMetodo = 'qr'
               }
 
@@ -183,7 +188,8 @@ export async function GET(request: NextRequest) {
                 notasParts.push(`⭐ Precio Especial / Desc: -Bs ${totalDesc} (Original: Bs ${c.precio || (precioCita + totalDesc)} → Neto: Bs ${precioCita})`)
               }
               if (anticipoQr > 0 && !c.notas?.includes('Anticipo')) {
-                notasParts.push(`Anticipo QR: Bs ${anticipoQr} | Cobrado en caja (${mpRaw}): Bs ${resto}`)
+                const labelAnt = txAnticipoPrevio?.libro === 'CAJA_CHICA' ? 'Anticipo Efectivo' : 'Anticipo QR'
+                notasParts.push(`${labelAnt}: Bs ${anticipoQr} | Cobrado en caja (${mpRaw}): Bs ${resto}`)
               }
               const notasFinales = notasParts.length > 0 ? notasParts.join(' | ') : null
 

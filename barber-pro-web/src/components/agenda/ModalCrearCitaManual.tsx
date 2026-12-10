@@ -16,10 +16,14 @@ import {
   Calendar,
   AlertCircle,
   Loader2,
-  Zap
+  Zap,
+  QrCode,
+  Banknote,
+  Wallet
 } from 'lucide-react'
 import { generateSmartSlots, isTimeSlotAvailable, minutesToTimeString, timeStringToMinutes, formatTime12h } from '@/lib/booking/booking-slots'
 import { getBoliviaDateString } from '@/lib/asistencia/helpers'
+import { ImageUpload } from '@/components/ui/ImageUpload'
 
 interface Servicio {
   id: string
@@ -87,6 +91,10 @@ export function ModalCrearCitaManual({
   const [fechaCita, setFechaCita] = useState(defaultDate || getBoliviaDateString())
   const [horaCita, setHoraCita] = useState('10:00')
   const [notas, setNotas] = useState('')
+  const [tipoAnticipo, setTipoAnticipo] = useState<'ninguno' | 'mitad' | 'total' | 'personalizado'>('ninguno')
+  const [montoPersonalizado, setMontoPersonalizado] = useState('')
+  const [metodoAnticipo, setMetodoAnticipo] = useState<'qr' | 'efectivo'>('qr')
+  const [comprobanteUrl, setComprobanteUrl] = useState('')
 
   // Disponibilidad de Horarios y Reloj Libre
   const [slots, setSlots] = useState<TimeSlot[]>([])
@@ -152,6 +160,11 @@ export function ModalCrearCitaManual({
       if (defaultDate) {
         setFechaCita(defaultDate)
       }
+      setTipoAnticipo('ninguno')
+      setMontoPersonalizado('')
+      setMetodoAnticipo('qr')
+      setComprobanteUrl('')
+      setNotas('')
     }
   }, [isOpen, defaultBarberoId, defaultDate])
 
@@ -246,11 +259,32 @@ export function ModalCrearCitaManual({
 
   if (!isOpen) return null
 
+  const servicioActual = servicios.find(s => s.id === servicioId)
+  const precioServicio = Number(servicioActual?.precio || 0)
+  const anticipoCalculado = (() => {
+    if (!servicioActual || tipoAnticipo === 'ninguno') return 0
+    if (tipoAnticipo === 'mitad') return Math.round((precioServicio * 0.5) * 100) / 100
+    if (tipoAnticipo === 'total') return precioServicio
+    const customVal = Number(montoPersonalizado || 0)
+    if (!Number.isFinite(customVal) || customVal <= 0) return 0
+    return Math.min(precioServicio, Math.round(customVal * 100) / 100)
+  })()
+  const saldoRestante = Math.max(0, Math.round((precioServicio - anticipoCalculado) * 100) / 100)
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!servicioId) return toastError('Selecciona un servicio')
     if (!barberoId) return toastError('Selecciona un barbero')
     if (modoCliente === 'existente' && !clienteId) return toastError('Selecciona un cliente de la lista')
+    if (tipoAnticipo === 'personalizado') {
+      const customNum = Number(montoPersonalizado)
+      if (!Number.isFinite(customNum) || customNum <= 0) {
+        return toastError('Ingresa un monto válido para el adelanto')
+      }
+      if (customNum > precioServicio) {
+        return toastError(`El adelanto no puede superar el precio del servicio (Bs ${precioServicio})`)
+      }
+    }
     if (modoCliente === 'nuevo' && !nombreCliente.trim()) return toastError('Ingresa el nombre del cliente')
 
     // Validar disponibilidad de la hora seleccionada
@@ -285,13 +319,20 @@ export function ModalCrearCitaManual({
           servicio_id: servicioId,
           barbero_id: barberoId,
           fecha_hora: fechaHoraIso,
-          notas: notas.trim() || undefined
+          notas: notas.trim() || undefined,
+          anticipo_monto: anticipoCalculado,
+          anticipo_metodo: anticipoCalculado > 0 ? metodoAnticipo : undefined,
+          comprobante_url: anticipoCalculado > 0 && metodoAnticipo === 'qr' && comprobanteUrl ? comprobanteUrl : undefined,
         })
       })
 
       const data = await res.json()
       if (res.ok && data.success) {
-        toastSuccess('¡Cita manual agendada con éxito! El coordinador podrá cobrarla en Caja POS.')
+        toastSuccess(
+          anticipoCalculado > 0
+            ? `¡Cita agendada! Adelanto de Bs ${anticipoCalculado} registrado en ${metodoAnticipo === 'qr' ? 'Libro de Banco (QR)' : 'Caja Chica (Efectivo)'}.`
+            : '¡Cita manual agendada con éxito! El coordinador podrá cobrarla en Caja POS.'
+        )
         onSuccess()
         onClose()
       } else {
@@ -706,6 +747,130 @@ export function ModalCrearCitaManual({
                       <span className="inline-block w-2 h-2 rounded-full bg-zinc-700"></span> Ocupado
                     </span>
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* SECCIÓN 3: ADELANTO / PAGO ANTICIPADO */}
+            <div className="p-3.5 rounded-xl bg-zinc-950/70 border border-zinc-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black uppercase tracking-widest text-amber-400 flex items-center gap-1.5">
+                  <Wallet className="w-3.5 h-3.5" /> Adelanto / Pago Anticipado
+                </span>
+                <span className="text-[11px] font-bold text-zinc-400">
+                  {servicioActual
+                    ? (anticipoCalculado > 0 ? `Adelanto: Bs ${anticipoCalculado}` : `Servicio: Bs ${precioServicio}`)
+                    : 'Selecciona servicio'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {[
+                  { id: 'ninguno', label: 'Sin adelanto', sub: 'Paga en local' },
+                  { id: 'mitad', label: '50% Mitad', sub: servicioActual ? `Bs ${Math.round(precioServicio * 50) / 100}` : 'Mitad' },
+                  { id: 'total', label: '100% Total', sub: servicioActual ? `Bs ${precioServicio}` : 'Completo' },
+                  { id: 'personalizado', label: 'Otro monto', sub: 'Ingresar Bs' },
+                ].map(opt => {
+                  const active = tipoAnticipo === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!servicioActual}
+                      onClick={() => setTipoAnticipo(opt.id as any)}
+                      className={`p-2 rounded-lg border text-left transition-all ${
+                        active
+                          ? 'bg-amber-500/15 border-amber-500 text-amber-300'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                      } disabled:opacity-40`}
+                    >
+                      <div className="text-[11px] font-black uppercase leading-tight">{opt.label}</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">{opt.sub}</div>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {tipoAnticipo === 'personalizado' && servicioActual && (
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-widest text-zinc-400 block mb-1">
+                    Monto del Adelanto en Bs (Máx. Bs {precioServicio})
+                  </label>
+                  <Input
+                    type="number"
+                    min="1"
+                    max={precioServicio}
+                    step="0.5"
+                    placeholder={`Ej. ${Math.round(precioServicio / 2)}`}
+                    value={montoPersonalizado}
+                    onChange={e => setMontoPersonalizado(e.target.value)}
+                    className="bg-zinc-900 border-zinc-700 text-xs text-white font-bold"
+                  />
+                </div>
+              )}
+
+              {anticipoCalculado > 0 && (
+                <div className="space-y-3 pt-2 border-t border-zinc-800/80">
+                  <div>
+                    <label className="text-[10px] font-black uppercase tracking-widest text-zinc-400 block mb-1.5">
+                      Método de Ingreso (Destino Contable)
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMetodoAnticipo('qr')}
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border text-left transition-all ${
+                          metodoAnticipo === 'qr'
+                            ? 'bg-cyan-500/15 border-cyan-500 text-cyan-200'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                        }`}
+                      >
+                        <QrCode className="w-4 h-4 shrink-0 text-cyan-400" />
+                        <div>
+                          <div className="text-xs font-black">QR / Transferencia</div>
+                          <div className="text-[10px] opacity-80">Va al Libro de Banco</div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setMetodoAnticipo('efectivo')}
+                        className={`flex items-center gap-2 p-2.5 rounded-lg border text-left transition-all ${
+                          metodoAnticipo === 'efectivo'
+                            ? 'bg-emerald-500/15 border-emerald-500 text-emerald-200'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                        }`}
+                      >
+                        <Banknote className="w-4 h-4 shrink-0 text-emerald-400" />
+                        <div>
+                          <div className="text-xs font-black">Efectivo</div>
+                          <div className="text-[10px] opacity-80">Va a Caja Chica / Efectivo</div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-zinc-900/90 border border-zinc-800 text-xs">
+                    <span className="text-zinc-300">
+                      Adelanto ({metodoAnticipo === 'qr' ? 'Banco QR' : 'Efectivo Caja'}):{' '}
+                      <strong className="text-amber-400">Bs {anticipoCalculado}</strong>
+                    </span>
+                    <span className="text-zinc-300">
+                      Saldo en local:{' '}
+                      <strong className={saldoRestante === 0 ? 'text-emerald-400' : 'text-white'}>
+                        Bs {saldoRestante}
+                      </strong>
+                    </span>
+                  </div>
+
+                  {metodoAnticipo === 'qr' && (
+                    <ImageUpload
+                      label="Comprobante de Pago QR (Opcional)"
+                      defaultImage={comprobanteUrl}
+                      onUploadSuccess={(url) => setComprobanteUrl(url)}
+                      onUploadError={(err) => toastError(err)}
+                    />
+                  )}
                 </div>
               )}
             </div>

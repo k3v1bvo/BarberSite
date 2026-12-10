@@ -1,4 +1,8 @@
 import { getBoliviaDateString } from '@/lib/asistencia/helpers'
+import {
+  debeSumarVisitaLealtad,
+  yaTieneVisitaRegistradaEnDia,
+} from '@/lib/citas/lealtad-visitas'
 import { createServerSupabaseClient } from '@/lib/supabase/server'
 import { createAdminSupabaseClient } from '@/lib/supabase/admin'
 import { calcularComisionBarbero } from '@/lib/comisiones/calcular'
@@ -230,29 +234,27 @@ export async function POST(request: Request) {
       }
     }
 
-    // 4. Actualizar Lealtad (1 servicio contado por día)
+    // 4. Actualizar Lealtad (1 visita contada por día, sin importar cantidad de servicios ese día)
     if (clienteId) {
       const hoyBolivia = getBoliviaDateString()
-      let yaTieneServicioHoy = false
+      const { data: cData } = await supabase
+        .from('clientes')
+        .select('total_visitas, total_gastado, ultima_visita')
+        .eq('id', clienteId)
+        .single()
 
-      if (servicio_id) {
-        const { data: otrasCitasHoy } = await adminSupabase
-          .from('citas')
-          .select('id')
-          .eq('cliente_id', clienteId)
-          .eq('estado', 'completado')
-          .not('servicio_id', 'is', null)
-          .gte('fecha_hora', `${hoyBolivia}T00:00:00-04:00`)
-          .lte('fecha_hora', `${hoyBolivia}T23:59:59-04:00`)
+      const yaTieneServicioHoy = Boolean(servicio_id) && await yaTieneVisitaRegistradaEnDia(adminSupabase, {
+        clienteId,
+        fechaBoliviaStr: hoyBolivia,
+        excludeCitaId: citaIdWalkin || null,
+        ultimaVisita: (cData as any)?.ultima_visita ?? null,
+      })
 
-        // Dado que la cita del servicio actual ya fue insertada en la BD, si hay más de 1 cita completada hoy, ya tenía servicio hoy
-        if ((otrasCitasHoy || []).length > 1) {
-          yaTieneServicioHoy = true
-        }
-      }
+      const debeSumarVisita = debeSumarVisitaLealtad({
+        tieneServicio: Boolean(servicio_id),
+        yaAtendidoEseDia: yaTieneServicioHoy,
+      })
 
-      const debeSumarVisita = Boolean(servicio_id) && !yaTieneServicioHoy
-      const { data: cData } = await supabase.from('clientes').select('total_visitas, total_gastado').eq('id', clienteId).single()
       if (cData) {
         await adminSupabase.from('clientes')
           .update({

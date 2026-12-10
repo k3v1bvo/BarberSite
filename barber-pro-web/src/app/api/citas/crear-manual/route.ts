@@ -3,6 +3,7 @@ import { createAdminSupabaseClient } from '@/lib/supabase/admin'
 import { calcularComisionBarbero } from '@/lib/comisiones/calcular'
 import { dispatchNotification } from '@/lib/notifications/dispatch'
 import { NextResponse } from 'next/server'
+import { getBoliviaDateString } from '@/lib/asistencia/helpers'
 import crypto from 'crypto'
 
 function generarPasswordCliente(): string {
@@ -31,7 +32,20 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json()
-    let { cliente_id, nombre_cliente, telefono_cliente, ci_cliente, email_cliente, servicio_id, barbero_id, fecha_hora, notas } = body
+    let {
+      cliente_id,
+      nombre_cliente,
+      telefono_cliente,
+      ci_cliente,
+      email_cliente,
+      servicio_id,
+      barbero_id,
+      fecha_hora,
+      notas,
+      anticipo_monto,
+      anticipo_metodo,
+      comprobante_url,
+    } = body
 
     if (!servicio_id || !fecha_hora) {
       return NextResponse.json({ error: 'Servicio y Fecha/Hora son obligatorios' }, { status: 400 })
@@ -189,7 +203,47 @@ export async function POST(request: Request) {
       formattedFechaHora = `${formattedFechaHora.length === 16 ? formattedFechaHora + ':00' : formattedFechaHora}-04:00`
     }
 
-    // 3. Insertar la cita manual
+    // 3. Validar adelanto manual (si existe) y preparar notas
+    const parsedAnticipo = Number(anticipo_monto || 0)
+    if (!Number.isFinite(parsedAnticipo) || parsedAnticipo < 0) {
+      return NextResponse.json({ success: false, error: 'El monto del adelanto debe ser mayor o igual a 0' }, { status: 400 })
+    }
+    const anticipoMonto = Math.min(Number(servicio.precio || 0), Math.round(parsedAnticipo * 100) / 100)
+    const metodoAnticipoClean: 'qr' | 'efectivo' | null = anticipoMonto > 0
+      ? (String(anticipo_metodo || '').toLowerCase() === 'efectivo' ? 'efectivo' : 'qr')
+      : null
+    const comprobanteUrlClean = (comprobante_url && typeof comprobante_url === 'string' && !comprobante_url.startsWith('data:'))
+      ? comprobante_url.trim()
+      : ''
+
+    // Obtener nombre/CI/email reales del cliente para libros contables y notificaciones
+    const { data: cliData } = await adminSupabase
+      .from('clientes')
+      .select('nombre, ci, email')
+      .eq('id', cliente_id)
+      .maybeSingle()
+
+    const finalClienteNombre = (cliData?.nombre || cleanNombre || 'Cliente').trim()
+    const finalClienteEmail = cliData?.email || cleanEmail || null
+    const finalClienteCi = (cliData?.ci && cliData.ci !== '0' && cliData.ci !== '0000000')
+      ? cliData.ci
+      : (cleanCi || '—')
+
+    const notasParts: string[] = []
+    if (notas && String(notas).trim()) {
+      notasParts.push(String(notas).trim())
+    } else {
+      notasParts.push(`Cita manual agendada por ${profile.full_name || profile.role}`)
+    }
+    if (anticipoMonto > 0) {
+      notasParts.push(`[Anticipo ${metodoAnticipoClean === 'efectivo' ? 'Efectivo' : 'QR'} Manual]: Bs ${anticipoMonto}`)
+    }
+    if (comprobanteUrlClean) {
+      notasParts.push(`[Comprobante]: ${comprobanteUrlClean}`)
+    }
+
+    // 4. Insertar la cita manual
+    const ahoraIso = new Date().toISOString()
     const insertData: any = {
       cliente_id,
       barbero_id,
@@ -201,7 +255,13 @@ export async function POST(request: Request) {
       comision_herramientas: comResult.tiene_herramientas,
       duracion_real_minutos: servicio.duracion_minutos,
       estado: 'confirmado',
-      notas: notas || `Cita manual agendada por ${profile.full_name || profile.role}`,
+      anticipo_monto: anticipoMonto,
+      ...(anticipoMonto > 0 ? {
+        anticipo_verificado: true,
+        anticipo_verificado_por: user.id,
+        anticipo_verificado_at: ahoraIso,
+      } : {}),
+      notas: notasParts.join('\n'),
     }
 
     let { data: cita, error: citaError } = await supabase
@@ -220,10 +280,88 @@ export async function POST(request: Request) {
 
     if (citaError) throw citaError
 
+    // Obtener datos del barbero y despachar movimiento contable + notificaciones
+    const fh = new Date(formattedFechaHora)
+    const fechaCitaStr = fh.toLocaleDateString('es-BO', { timeZone: 'America/La_Paz' })
+    const horaCitaStr = fh.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hour12: false })
+
+    const { data: barberoRow } = await adminSupabase.from('profiles').select('full_name, email').eq('id', barbero_id).single()
+    const barberoNombre = barberoRow?.full_name || 'Barbero'
+
+    // Si se registró un adelanto en la cita manual, asentarlo en el libro respectivo (BANCO para QR / CAJA_CHICA para Efectivo)
+    if (anticipoMonto > 0 && metodoAnticipoClean) {
+      try {
+        const nowDate = new Date()
+        const fechaHoyBolivia = getBoliviaDateString(nowDate)
+        const horaHoyBolivia = nowDate.toLocaleTimeString('es-BO', {
+          timeZone: 'America/La_Paz',
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        })
+        const citaIdShort = String(cita.id).slice(0, 6)
+
+        if (metodoAnticipoClean === 'qr') {
+          const { error: txBancoErr } = await adminSupabase
+            .from('transactions')
+            .insert({
+              libro: 'BANCO',
+              fecha: fechaHoyBolivia,
+              creado_en: ahoraIso,
+              ci: finalClienteCi,
+              nombre: finalClienteNombre,
+              cuenta_codigo: '1.1.1.4.1',
+              cuenta_detalle: `Caja de ahorro M.N. BANCO GANADERO (Anticipo QR Manual - ${servicio.nombre})`,
+              glosa: `Anticipo QR por reserva manual #${citaIdShort} (${servicio.nombre} con ${barberoNombre} para el ${fechaCitaStr} a las ${horaCitaStr})`,
+              costo: anticipoMonto,
+              tipo_movimiento: 'DEPOSITO',
+              subcategoria: 'ANTICIPO_RESERVA',
+              es_sancion: false,
+              empleado_id: barbero_id,
+              cliente_id,
+              cita_id: cita.id,
+              metodo_pago: 'qr',
+              monto_efectivo: 0,
+              monto_qr: anticipoMonto,
+              comprobante_url: comprobanteUrlClean || null,
+              usuario_registro: profile.full_name || 'Sistema',
+              notas: `Reserva manual registrada el ${fechaHoyBolivia} ${horaHoyBolivia} para cita del ${fechaCitaStr} ${horaCitaStr}`,
+            })
+          if (txBancoErr) console.error('Error al registrar anticipo QR manual en BANCO:', txBancoErr)
+        } else {
+          const { error: txCajaErr } = await adminSupabase
+            .from('transactions')
+            .insert({
+              libro: 'CAJA_CHICA',
+              fecha: fechaHoyBolivia,
+              creado_en: ahoraIso,
+              ci: finalClienteCi,
+              nombre: finalClienteNombre,
+              cuenta_codigo: '4.1.2',
+              cuenta_detalle: `Efectivo en Caja (Anticipo Reserva Manual - ${servicio.nombre})`,
+              glosa: `Anticipo Efectivo por reserva manual #${citaIdShort} (${servicio.nombre} con ${barberoNombre} para el ${fechaCitaStr} a las ${horaCitaStr})`,
+              costo: anticipoMonto,
+              tipo_movimiento: 'INGRESO',
+              subcategoria: 'ANTICIPO_RESERVA',
+              es_sancion: false,
+              empleado_id: barbero_id,
+              cliente_id,
+              cita_id: cita.id,
+              metodo_pago: 'efectivo',
+              monto_efectivo: anticipoMonto,
+              monto_qr: 0,
+              usuario_registro: profile.full_name || 'Sistema',
+              notas: `Anticipo en efectivo por reserva manual el ${fechaHoyBolivia} ${horaHoyBolivia} para cita del ${fechaCitaStr} ${horaCitaStr}`,
+            })
+          if (txCajaErr) console.error('Error al registrar anticipo efectivo manual en CAJA_CHICA:', txCajaErr)
+        }
+      } catch (txErr) {
+        console.error('Excepción registrando anticipo de reserva manual:', txErr)
+      }
+    }
+
     // Despachar notificaciones de reserva nueva (Barbero, Admin, Coordinador y Cliente)
     try {
-      const fh = new Date(formattedFechaHora)
-      const { data: barberoRow } = await adminSupabase.from('profiles').select('full_name, email').eq('id', barbero_id).single()
       let finalBarberoEmail = barberoRow?.email
       if (!finalBarberoEmail && adminSupabase?.auth?.admin) {
         try {
@@ -235,20 +373,24 @@ export async function POST(request: Request) {
         } catch (_) {}
       }
 
+      const metodoPagoNotif = anticipoMonto > 0
+        ? `Adelanto ${metodoAnticipoClean === 'qr' ? 'QR (Banco)' : 'Efectivo (Caja)'}: Bs ${anticipoMonto}`
+        : 'Pago en el local'
+
       await dispatchNotification(adminSupabase, {
         event: 'reserva_nueva',
         payload: {
           citaId: cita.id,
           barberoId: barbero_id,
-          barberoNombre: barberoRow?.full_name || 'Barbero',
+          barberoNombre,
           barberoEmail: finalBarberoEmail,
-          clienteNombre: cleanNombre || 'Cliente',
-          clienteEmail: cleanEmail || undefined,
+          clienteNombre: finalClienteNombre,
+          clienteEmail: finalClienteEmail || undefined,
           servicioNombre: servicio.nombre,
-          fecha: fh.toLocaleDateString('es-BO', { timeZone: 'America/La_Paz' }),
-          hora: fh.toLocaleTimeString('es-BO', { timeZone: 'America/La_Paz', hour: '2-digit', minute: '2-digit', hour12: false }),
-          metodoPago: 'Pago en el local',
-          monto: servicio.precio,
+          fecha: fechaCitaStr,
+          hora: horaCitaStr,
+          metodoPago: metodoPagoNotif,
+          monto: anticipoMonto > 0 ? anticipoMonto : servicio.precio,
         },
       })
     } catch (notifErr) {
